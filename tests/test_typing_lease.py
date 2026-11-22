@@ -173,6 +173,30 @@ class TypingLeaseTest(unittest.TestCase):
         self._delete_ack(31)
         self.assertFalse(os.path.exists(tl.LEASE_FILE))
 
+    def test_agent_prompt_mentioning_delete_does_not_end_task(self):
+        # 22/11/2026 (Omer msg 5716): a General task block tells the worker "deleteMessage on this chat_id"
+        # and carries ACK_MSG_ID, so the Agent call itself looked like the ACK delete, ended the task and
+        # removed the lease - no typing while the worker ran.
+        self._ack("g_msg_5698", 5699)
+        tl.open_lease("-100", msg_id="5698", ack_key="g_msg_5698", thread_id="1")
+        prompt = ("ACK_MSG_ID=5699\nNOTES: CHAT_ID=-100 ... unpin it, then deleteMessage on this chat_id")
+        tl.renew("Agent", {"subagent_type": "kai-worker", "prompt": prompt})
+        self.assertTrue(os.path.exists(tl.LEASE_FILE))
+        self.assertEqual(tl.end_turn(), 1)              # the worker's task survives the dispatcher's Stop
+        tl.renew("SendMessage", {"to": "x", "message": prompt})
+        self.assertIn("5698", self.lease()["tasks"])
+        tl.renew("Write", {"file_path": "x.md", "content": "deleteMessage 5699"})   # not a command
+        self.assertIn("5698", self.lease()["tasks"])
+        self._delete_ack(5699)                          # the real delete still ends it
+        self.assertFalse(os.path.exists(tl.LEASE_FILE))
+
+    def test_powershell_delete_ends_task(self):
+        self._ack("msg_50", 51)
+        tl.open_lease("1", msg_id="50", ack_key="msg_50")
+        tl.renew("Agent", {})
+        tl.renew("PowerShell", {"command": "Invoke-RestMethod .../deleteMessage?chat_id=1&message_id=51"})
+        self.assertFalse(os.path.exists(tl.LEASE_FILE))
+
     def test_unrelated_delete_does_not_end_task(self):
         self._ack("msg_40", 41)
         tl.open_lease("1", msg_id="40", ack_key="msg_40")

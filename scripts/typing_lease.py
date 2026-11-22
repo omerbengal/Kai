@@ -62,6 +62,10 @@ TASK_TTL = 1800         # a task never closed (crashed worker) stops counting af
 REPLIED_TTL = 90        # a task that got a reply and whose ACK delete was not seen: gone after this
 ACK_REGISTRY = "D:/Kai/tmp/auto_ack"   # scripts/auto_ack.py: <key>.ack holds the ACK message id
 HANDOFF_TOOLS = ("Agent", "Task", "SendMessage")
+# Only a tool that RUNS a command can delete an ACK. An Agent / SendMessage prompt is instructions: a General
+# task block says "deleteMessage on this chat_id" next to ACK_MSG_ID, and counting it as the delete ended the
+# task at the spawn and removed the lease - no typing while the worker ran (22/11/2026, Omer msg 5716).
+DELETE_TOOLS = ("Bash", "PowerShell")
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_NO_WINDOW = 0x08000000
@@ -221,7 +225,7 @@ def renew(tool_name=None, tool_input=None):
         if not lease or not lease.get("turn_open"):
             return
         tasks = _tasks(lease, now)
-        gone = _acks_deleted(tasks, tool_input) if tool_input else []
+        gone = _acks_deleted(tasks, tool_input) if tool_input and tool_name in DELETE_TOOLS else []
         for k in gone:
             tasks.pop(k, None)
         if gone and not tasks:
