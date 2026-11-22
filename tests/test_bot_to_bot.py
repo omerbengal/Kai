@@ -48,13 +48,22 @@ class Rec:
         self.sends.append({"bot": bot, "chat": chat, "text": text, "thread": thread, "reply_to": reply_to, **kw})
         return 900 + len(self.sends)
 
+    def send_document(self, bot, chat, path, caption, reply_to=None, entities=None, **kw):
+        with open(path, encoding="utf-8") as f:
+            body = f.read()
+        self.sends.append({"bot": bot, "chat": chat, "text": caption, "thread": None, "reply_to": reply_to,
+                           "document": body, "entities": entities})
+        return 900 + len(self.sends)
+
     def react(self, bot, chat, msg, emoji, *a, **k):
         self.reacts.append((bot, str(msg), emoji))
         return True
 
 
-def chan(mid, user_id, text, user="x", thread=None, reply_to=None):
+def chan(mid, user_id, text, user="x", thread=None, reply_to=None, file_id=None):
     extra = f' message_thread_id="{thread}"' if thread else ""
+    if file_id:
+        extra += f' attachment_kind="document" attachment_file_id="{file_id}" attachment_name="answer.txt"'
     if reply_to:
         extra += f' reply_to_message_id="{reply_to}"'
     return (f'<channel source="plugin:telegram:telegram" chat_id="{GROUP}" message_id="{mid}" user="{user}"'
@@ -177,10 +186,13 @@ def test_answer_is_captured_for_the_waiting_ask(bots):
     lines = bot_tg.auto_ack("miluim", chan("950", WA_ID, "🔄 ⏳", thread="121", reply_to=rid),
                             sender=r.send, reactor=r.react)
     assert "AUTO_ACK_MSG_ID=NONE" in lines[0] and len(r.sends) == 1
-    # the detailed reply in its topic (if Telegram delivers it): kept as a detail
-    bot_tg.auto_ack("miluim", chan("951", WA_ID, "‏פירוט: 14 הודעות", thread="121", reply_to=rid),
-                    sender=r.send, reactor=r.react)
+    # a message of that bot in its own topic is never the answer (and never a detail: 22/11/2026, the asker's
+    # plugin drops other topics anyway, so the data travels as a file on the General answer instead)
+    lines = bot_tg.auto_ack("miluim", chan("951", WA_ID, "‏פירוט: 14 הודעות", thread="121", reply_to=rid),
+                            sender=r.send, reactor=r.react)
+    assert "BOT_CHATTER" in lines[0] and len(r.sends) == 1
     assert bot_tg.load_requests("miluim")[rid]["state"] == "waiting"
+    assert bot_tg.load_requests("miluim")[rid]["details"] == []
     # the General reply = the answer
     lines = bot_tg.auto_ack("miluim", chan("952", WA_ID, "‏היום 14 הודעות", reply_to=rid),
                             sender=r.send, reactor=r.react)
@@ -188,10 +200,88 @@ def test_answer_is_captured_for_the_waiting_ask(bots):
     assert "BOT_ANSWER" in lines[0] and f"request={rid}" in lines[0] and "AUTO_ACK_MSG_ID=NONE" in lines[0]
     req = bot_tg.load_requests("miluim")[rid]
     assert req["state"] == "answered" and "14 הודעות" in req["answer"]
-    assert [d["text"] for d in req["details"]] == ["‏פירוט: 14 הודעות"]
+    assert req["details"] == []
     assert ("miluim", "400", "👀") in r.reacts                # the origin tag is back to working
     res = bot_tg.ask_wait("miluim", rid, timeout=0)
     assert res["status"] == "answered" and "14 הודעות" in res["answer"]
+
+
+# ---- long answers travel as a file on the General answer (22/11/2026, General 5945-5961) ----------------
+
+LONG = "\n".join(f"משפחות | {d:02d}/12/2026 | אירוע {d} | מקום {d} | 16:30 | הערה" for d in range(1, 31))
+
+
+def test_general_done_with_file_sends_the_data_as_a_document_reply(bots, tmp_path):
+    r = Rec()
+    bot_tg.auto_ack("whatsapp", chan("700", MIL_ID, "@<bot-username> 30 שורות בבקשה"),
+                    sender=r.send, reactor=r.react)
+    f = tmp_path / "rows.txt"
+    f.write_text(LONG, encoding="utf-8")
+    bot_tg.general_done("whatsapp", GROUP, "700", "30 אירועים, שורה לכל אירוע בקובץ", sender=r.send,
+                        reactor=r.react, detail_file=str(f), doc_sender=r.send_document)
+    s = r.sends[-1]
+    assert s["document"] == LONG and s["reply_to"] == "700" and s["thread"] is None
+    assert "30 אירועים" in s["text"]
+
+
+def test_general_done_file_only_for_a_bot_and_never_empty(bots, tmp_path):
+    r = Rec()
+    bot_tg.auto_ack("whatsapp", chan("710", MAIN_ID, "@<bot-username> משהו"), sender=r.send,
+                    reactor=r.react)
+    f = tmp_path / "rows.txt"
+    f.write_text(LONG, encoding="utf-8")
+    with pytest.raises(ValueError):   # Omer's own tag: details stay in the topic
+        bot_tg.general_done("whatsapp", GROUP, "710", "בוצע", sender=r.send, reactor=r.react,
+                            detail_file=str(f), doc_sender=r.send_document)
+    bot_tg.auto_ack("whatsapp", chan("720", MIL_ID, "@<bot-username> x"), sender=r.send,
+                    reactor=r.react)
+    empty = tmp_path / "empty.txt"
+    empty.write_text("  ", encoding="utf-8")
+    for bad in (str(empty), str(tmp_path / "missing.txt")):
+        with pytest.raises(ValueError):
+            bot_tg.general_done("whatsapp", GROUP, "720", "x", sender=r.send, reactor=r.react,
+                                detail_file=bad, doc_sender=r.send_document)
+
+
+def test_answer_with_a_file_reaches_ask_wait_details(bots, tmp_path):
+    r = Rec()
+    out = bot_tg.ask("miluim", "whatsapp", "30 שורות", sender=r.send, reactor=r.react, wait=0)
+    rid = str(out["request_msg"])
+    lines = bot_tg.auto_ack("miluim", chan("953", WA_ID, "‏30 אירועים, שורה לכל אירוע בקובץ", reply_to=rid,
+                                           file_id="FID1"), sender=r.send, reactor=r.react)
+    assert "BOT_ANSWER" in lines[0] and "file" in lines[0] and len(r.sends) == 1
+    req = bot_tg.load_requests("miluim")[rid]
+    assert req["state"] == "answered" and req["detail_file_id"] == "FID1"
+    got = []
+
+    def dl(bot, file_id, dest):
+        got.append((bot, file_id))
+        with open(dest, "w", encoding="utf-8") as f:
+            f.write(LONG)
+        return dest
+
+    res = bot_tg.ask_wait("miluim", rid, timeout=0, downloader=dl)
+    assert res["status"] == "answered" and "30 אירועים" in res["answer"]
+    assert res["details"] == [LONG] and os.path.exists(res["details_file"])
+    assert got == [("miluim", "FID1")]
+    # a second ask-wait reads the saved copy, no second download
+    res2 = bot_tg.ask_wait("miluim", rid, timeout=0, downloader=dl)
+    assert res2["details"] == [LONG] and len(got) == 1
+
+
+def test_ask_wait_says_so_when_the_file_download_fails(bots):
+    r = Rec()
+    out = bot_tg.ask("miluim", "whatsapp", "x", sender=r.send, reactor=r.react, wait=0)
+    rid = str(out["request_msg"])
+    bot_tg.auto_ack("miluim", chan("954", WA_ID, "‏בקובץ", reply_to=rid, file_id="FID2"), sender=r.send,
+                    reactor=r.react)
+
+    def dl(bot, file_id, dest):
+        raise RuntimeError("network")
+
+    res = bot_tg.ask_wait("miluim", rid, timeout=0, downloader=dl)
+    assert res["status"] == "answered" and res["details"] == [] and "network" in res["details_error"]
+    assert "ask-wait" in res["details_error"]
 
 
 def test_answer_from_the_wrong_bot_is_not_taken(bots):
@@ -227,6 +317,7 @@ def test_generated_instructions_say_whatsapp_is_a_general_tag():
         assert "bot_tg.py ask --bot " + name + " --to whatsapp" in md
         assert "bus.py read" not in md and "bus.py draft" not in md
         assert "BOT_ANSWER" in md and "BOT_CHATTER" in md
+        assert "general-done" in md and "--file" in md and "details" in md
         worker = new_bot.render(name)[f".claude/agents/{name}-worker.md"]
         assert "bot_tg.py ask" in worker
     wa = new_bot.render("whatsapp")["CLAUDE.md"]

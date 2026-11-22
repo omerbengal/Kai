@@ -50,7 +50,9 @@ to you exactly as to main Kai.
   WhatsApp bot visibly, in the group's General topic, from your WORKER (it waits for the answer):
   `python D:/Kai/bots/bot_tg.py ask --bot trading --to whatsapp --text "<the request, in Hebrew>" [--origin-tag <GENERAL_TAG_MSG_ID>]`
   It posts `@<bot-username> <request>` in General, waits (up to 7 min) and prints JSON:
-  `status: answered` + `answer` (its reply in General) + `details`. `status: waiting` = not yet: run
+  `status: answered` + `answer` (its reply in General) + `details` (the full text of a file it attached to
+  that answer: a long list / rows; `details_error` = the download failed, run ask-wait once more).
+  `status: waiting` = not yet: run
   `bot_tg.py ask-wait --bot trading --id <request_msg>` once more, or tell Omer it is waiting; never ask twice.
   With `--origin-tag` (your General task) the tag shows 🤔 while you wait and 👀 again when the answer comes.
 - Write the request so it stands alone: which chat (its name as Omer calls it), what you need, the time range.
@@ -103,7 +105,10 @@ to you exactly as to main Kai.
 Omer talks to ONE dispatcher, main Kai, in the group's General topic. When a request belongs to you, main Kai
 answers there by TAGGING you (`@<bot-username> <the request>`; its user_id is <REDACTED_SECRET>). Omer may also tag you
 there himself, and so may another Kai bot that needs your domain (bot-to-bot, 06/11/2026: then the line also
-has `FROM_BOT=<bot>`, and your general-done `--summary` is the answer that bot receives, up to 10 short lines).
+has `FROM_BOT=<bot>`, and your general-done `--summary` is the answer that bot receives, up to 10 short lines;
+more than that - a list, rows, a table: write it to a .txt file and add `--file <path>` to general-done, it
+goes as a document on that General answer, the summary is its caption, and it reaches the asking bot's
+`details`. Never leave data for another bot in your topic: it cannot see your topic, 22/11/2026).
 Such a message has NO `message_thread_id`, and the auto-ACK line carries
 `GENERAL_TAG=1 TAG_MSG_ID=<id> WORK_THREAD_ID=<your topic>`. Then:
 

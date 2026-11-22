@@ -23,12 +23,15 @@ CLI:
   bot_tg.py pin|unpin --bot miluim --chat C --msg M   silent pin / unpin
   bot_tg.py react --bot miluim --chat C --msg M --emoji 👀   set (replace) this bot's reaction
   bot_tg.py general-done --bot miluim --chat C --tag-msg M --summary "..." [--fail] [--detail-msg D]
-                                                     end of a General task: 👍/👎 on the tag + ONE short line
-                                                     in General (reply to the tag) + link to the details
+                     [--file PATH]                   end of a General task: 👍/👎 on the tag + ONE short line
+                                                     in General (reply to the tag) + link to the details.
+                                                     --file (answers to ANOTHER BOT only): the full data goes
+                                                     as a document, the summary is its caption (22/11/2026)
   bot_tg.py ask --bot miluim --to whatsapp --text "..." [--origin-tag N] [--wait 420]
                                                      ask another bot by tagging it in General; waits for its
                                                      reply there and prints it (JSON). Bot-to-bot, 06/11/2026
   bot_tg.py ask-wait --bot miluim --id <request msg> [--timeout 420]   keep waiting for that answer
+                                                     (its JSON `details` = the answer's attached file, if any)
   bot_tg.py general-ask --bot miluim [--chat C] --text "..." [--tag-msg M] [--buttons JSON] [--detail-msg D]
                                                      unsure / stopped / failed / a decision: ONE short message in
                                                      General that tags Omer (07/11/2026); he answers there
@@ -341,6 +344,55 @@ def send(bot, chat, text, thread=None, reply_to=None, silent=False, timeout=15, 
     return mid
 
 
+def send_document(bot, chat, path, caption, reply_to=None, entities=None, timeout=60):
+    """sendDocument (multipart) with this bot's token: the full answer to another bot travels as a file on
+    the General answer (22/11/2026). Saves the outgoing row with the caption. Returns the message id."""
+    import uuid
+    boundary = "----kai" + uuid.uuid4().hex
+    fields = {"chat_id": str(chat), "caption": caption or ""}
+    if entities:
+        fields["caption_entities"] = json.dumps(entities)
+    if reply_to:
+        fields["reply_parameters"] = json.dumps({"message_id": int(reply_to), "allow_sending_without_reply": True})
+    parts = []
+    for k, v in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    with open(path, "rb") as f:
+        blob = f.read()
+    fname = os.path.basename(path).replace('"', "")
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{fname}"\r\n'
+                 f"Content-Type: text/plain; charset=utf-8\r\n\r\n".encode("utf-8") + blob + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token(bot)}/sendDocument", data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    if not data.get("ok"):
+        raise RuntimeError(str(data)[:200])
+    mid = int(data["result"]["message_id"])
+    try:
+        save(bot, "outgoing", str(chat), None, mid, f"{caption}\n[file: {fname}]",
+             int(reply_to) if reply_to else None, db_timeout=5)
+    except Exception:
+        pass
+    return mid
+
+
+def download_file(bot, file_id, dest, timeout=30):
+    """getFile + download with this bot's token (any bot in the chat may fetch a file_id it received)."""
+    info = api(bot, "getFile", file_id=file_id)
+    if not info.get("ok"):
+        raise RuntimeError(str(info)[:200])
+    url = f"https://api.telegram.org/file/bot{token(bot)}/{info['result']['file_path']}"
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        blob = r.read()
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(blob)
+    return dest
+
+
 TEXT_ACK = "🔄 ⏳"
 HOOK_NET_TIMEOUT = 2   # per network call inside the auto-ACK hook (its hard limit is 8 s, 06/11/2026)
 SEEN = "👀"       # ReactionTypeEmoji is a fixed list (checked 06/11/2026): ✅ and skin tones are NOT on it
@@ -369,6 +421,8 @@ ASK_DEFAULT_WAIT = 420          # one Bash call is capped at 10 min
 DEPTH_HOURS = 1                 # a bot tag still open this recently blocks asking (depth 1)
 BOT_ANSWER_MAX_LINES = 10
 BOT_ANSWER_MAX_CHARS = 700
+BOT_FILE_MAX_BYTES = 2 * 1024 * 1024   # the attached answer file (text); a bot answer never needs Telegram's 50MB
+DETAILS_MAX_CHARS = 200_000            # what ask-wait prints of the file; the whole file stays at details_file
 # Questions and problems go to General with Omer tagged (07/11/2026, Omer msgs 781 / 791): Omer has no
 # @username, so the only way to notify him is a text_mention entity on his name.
 OMER_NAME = "עומר"
@@ -433,12 +487,31 @@ def topic_link(group_id, thread, msg):
 
 
 def general_done(bot, chat, tag_msg, summary, ok=True, detail_msg=None, sender=None, reactor=None,
-                 deleter=None):
+                 deleter=None, detail_file=None, doc_sender=None):
     """End of a General task: 👍 / 👎 on the tag message + ONE short line in General (reply to the tag).
-    Omer 06/11: "הודעת הסיכום צריכה להיות ממש קצרה" - a long or multi-line summary is refused here."""
+    Omer 06/11: "הודעת הסיכום צריכה להיות ממש קצרה" - a long or multi-line summary is refused here.
+    detail_file (22/11/2026, General 5945-5961): only for an answer to ANOTHER BOT - the full data is sent as a
+    document replying to the tag, the summary is its caption. The asking bot's hook keeps the file_id and its
+    ask-wait downloads it into `details` (a topic message never reaches another bot: the plugin's topic gate)."""
     sender, reactor = sender or send, reactor or react
+    doc_sender = doc_sender or send_document
     s = (summary or "").strip().lstrip("‏").strip()
     tag_info = load_tags(bot).get(str(tag_msg), {})
+    if detail_file:
+        if not tag_info.get("from_bot"):
+            raise ValueError("--file is only for an answer to another bot (FROM_BOT); for Omer the details go in"
+                             " your topic (--detail-msg links them)")
+        try:
+            size = os.path.getsize(detail_file)
+            with open(detail_file, encoding="utf-8", errors="replace") as f:
+                has_text = bool(f.read(4096).strip())
+        except OSError:
+            raise ValueError(f"--file {detail_file}: no such file")
+        if not has_text:
+            raise ValueError(f"--file {detail_file} is empty")
+        if size > BOT_FILE_MAX_BYTES:
+            raise ValueError(f"--file is over {BOT_FILE_MAX_BYTES // (1024 * 1024)}MB: send only what the bot"
+                             " asked for")
     if tag_info.get("from_bot"):
         # a tag from another of our bots (bot_tg.py ask): this General reply IS the answer that bot waits for
         # (its hook captures it), so it may carry the data, still short (06/11/2026, Omer msgs 358 / 361)
@@ -466,15 +539,19 @@ def general_done(bot, chat, tag_msg, summary, ok=True, detail_msg=None, sender=N
     text = "‏" + s
     if detail_msg:
         text += "\n‏" + topic_link(kai_bots.bot(bot).get("group_id"), own_topic(bot), detail_msg)
-    if ok:
-        line = sender(bot, chat, text, thread=None, reply_to=tag_msg)
-    else:
+    ents = None
+    if not ok:
         # a failure is a problem for Omer: he is tagged on a last line (07/11/2026, Omer msg 781). The tag is
         # at the END so a bot waiting on this answer never mistakes it for a question to Omer (asks_omer).
         text += "\n" + RLM
         ents = [mention_entity(_u16(text))]
         text += OMER_NAME + " ☝🏻"
+    if detail_file:
+        line = doc_sender(bot, chat, detail_file, text, reply_to=tag_msg, entities=ents)
+    elif ents:
         line = sender(bot, chat, text, thread=None, reply_to=tag_msg, entities=ents)
+    else:
+        line = sender(bot, chat, text, thread=None, reply_to=tag_msg)
     try:
         _set_tag(bot, tag_msg, line=str(line))
     except Exception:
@@ -1102,7 +1179,39 @@ def ask(bot, to, text, origin_tag=None, sender=None, reactor=None, wait=ASK_DEFA
     return ask_wait(bot, mid, timeout=wait, sleep=sleep, clock=clock)
 
 
-def ask_wait(bot, rid, timeout=ASK_DEFAULT_WAIT, sleep=None, clock=None):
+def _answers_dir(bot):
+    return os.path.join(kai_bots.bot(bot)["home"], "tmp", "bot_answers")
+
+
+def _answered(bot, rid, r, downloader=None):
+    """The answered request as ask-wait prints it. An attached file (detail_file_id) is downloaded once into
+    <home>/tmp/bot_answers/ and its text returned in `details`; a failed download says so (rerun ask-wait)."""
+    out = {"request_msg": rid, "to": r.get("to"), "status": "answered", "answer": r.get("answer"),
+           "answer_msg": r.get("answer_msg"), "details": [d.get("text") for d in r.get("details", [])]}
+    fid = r.get("detail_file_id")
+    if not fid:
+        return out
+    path = r.get("detail_file")
+    if not path or not os.path.exists(path):
+        path = os.path.join(_answers_dir(bot), f"{rid}.txt")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            (downloader or download_file)(bot, fid, path)
+            _update_request(bot, rid, detail_file=path)
+        except Exception as ex:
+            out["details_error"] = (f"the answer has an attached file but its download failed ({ex}); run"
+                                    f" `bot_tg.py ask-wait --bot {bot} --id {rid}` again")
+            return out
+    with open(path, encoding="utf-8", errors="replace") as f:
+        body = f.read()
+    if len(body) > DETAILS_MAX_CHARS:
+        body = body[:DETAILS_MAX_CHARS] + f"\n[... cut: the whole file is {path}]"
+    out["details"] = out["details"] + [body]
+    out["details_file"] = path
+    return out
+
+
+def ask_wait(bot, rid, timeout=ASK_DEFAULT_WAIT, sleep=None, clock=None, downloader=None):
     import time as _t
     sleep, clock = sleep or _t.sleep, clock or _t.time
     rid = str(rid)
@@ -1119,8 +1228,7 @@ def ask_wait(bot, rid, timeout=ASK_DEFAULT_WAIT, sleep=None, clock=None):
         if not r:
             return {"request_msg": rid, "status": "unknown", "note": "no such request of this bot"}
         if r.get("state") == "answered":
-            return {"request_msg": rid, "to": r.get("to"), "status": "answered", "answer": r.get("answer"),
-                    "answer_msg": r.get("answer_msg"), "details": [d.get("text") for d in r.get("details", [])]}
+            return _answered(bot, rid, r, downloader)
         if clock() - start >= float(timeout):
             return {"request_msg": rid, "to": r.get("to"), "status": "waiting",
                     "note": f"no answer yet. Continue with `bot_tg.py ask-wait --bot {bot} --id {rid}`. A WhatsApp"
@@ -1186,9 +1294,11 @@ def bot_inbound(bot, from_bot, attrs, content, reactor=None, dry_run=False):
                 _update_request(bot, rt, acked=str(mid))   # the request arrived (main_ask_due stays quiet)
             return f"{head} reason=bot_ack (the other bot's ACK: nothing to do)"
         if attrs.get("message_thread_id"):
-            if not dry_run:
-                _update_request(bot, rt, details=req.get("details", []) + [{"msg": mid, "text": body[:3000]}])
-            return f"{head} reason=bot_detail BOT_ANSWER_DETAIL request={rt} from={from_bot} (stored; do nothing)"
+            # 22/11/2026: a message in the other bot's own topic is never the answer. (The old "details from
+            # its topic" path never worked: the plugin's topic gate drops other topics. Long data now comes as
+            # a file attached to the General answer, `general-done --file`.)
+            return (f"{head} reason=bot_topic BOT_CHATTER from={from_bot} (a message in its own topic, not the"
+                    " answer: ignore it)")
         if asks_omer(body):
             # 07/11/2026 (Omer msg 781): the other bot stopped and asked Omer in General; its answer comes later
             if not dry_run:
@@ -1197,8 +1307,10 @@ def bot_inbound(bot, from_bot, attrs, content, reactor=None, dry_run=False):
                     " General about your request: do NOTHING, never repeat the question in your topic; its"
                     " answer arrives later as BOT_ANSWER)")
         live = _waiter_live(bot, rt)
+        fid = attrs.get("attachment_file_id")
         if not dry_run:
-            _update_request(bot, rt, state="answered", answer=body[:3000], answer_msg=mid)
+            _update_request(bot, rt, state="answered", answer=body[:3000], answer_msg=mid,
+                            **({"detail_file_id": fid, "detail_file": None} if fid else {}))
             if req.get("origin_tag"):
                 try:
                     reactor(bot, req.get("chat") or attrs.get("chat_id"), req["origin_tag"], SEEN)
@@ -1207,8 +1319,11 @@ def bot_inbound(bot, from_bot, attrs, content, reactor=None, dry_run=False):
         hint = ("the waiting `ask` has it: do NOTHING, no reply, no ACK" if live else
                 "nobody waits for it any more: if it finishes an open task of yours, finish that task in your"
                 " topic (never reply to the other bot); otherwise do nothing")
+        if fid:
+            hint += (f"; it has an attached file: `bot_tg.py ask-wait --bot {bot} --id {rt}` returns its text"
+                     " in details")
         return (f"{head} reason=bot_answer BOT_ANSWER request={rt} from={from_bot}"
-                f" waiter={'live' if live else 'none'} ({hint})")
+                f" waiter={'live' if live else 'none'}{' file=1' if fid else ''} ({hint})")
     me = (kai_bots.bot(bot).get("username") or "").lower()
     if not attrs.get("message_thread_id") and me and f"@{me}" in (content or "").lower():
         now = datetime.now(timezone.utc).timestamp()
@@ -1479,7 +1594,8 @@ def main(argv):
     if cmd == "general-done":
         try:
             print(general_done(bot, _arg(argv, "--chat"), _arg(argv, "--tag-msg"), _arg(argv, "--summary"),
-                               ok="--fail" not in argv, detail_msg=_arg(argv, "--detail-msg")))
+                               ok="--fail" not in argv, detail_msg=_arg(argv, "--detail-msg"),
+                               detail_file=_arg(argv, "--file")))
             return 0
         except ValueError as e:
             print(f"[bot_tg] {e}")
