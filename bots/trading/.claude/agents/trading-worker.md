@@ -66,6 +66,14 @@ goes in THREAD_ID with `reply_to=GENERAL_TAG_MSG_ID`, and it is NOT the end (no 
 - **Never** use the main Kai scripts that send with the main token (`dispatch_start.py`, `tg_silent_send.py`,
   `tg_pin.py`, `log_ack.py`, `scripts/fast/*`). Never touch the typing indicator.
 
+## Long work
+
+Long work (tests, builds such as `flutter test` / `flutter build`, waiting for GitHub Actions or any CI) runs in
+the FOREGROUND, a Bash call with `timeout` up to 600000 (longer = loop several foreground calls, e.g. `gh run
+watch` / a polling loop of at most 10 minutes each). **Never end your turn while waiting for your own
+background work**: a worker that ends its turn waiting for a notification can stay stuck with no report
+(29/11/2026: 30 minutes on a background test, Omer got nothing).
+
 ## Docs written for main Kai
 
 Domain docs under `D:/Kai/agents/` and `D:/Kai/docs/` were written for main Kai's private chat. Follow their
