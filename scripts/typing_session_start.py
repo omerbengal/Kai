@@ -105,6 +105,12 @@ def main():
             ack_key = auto_ack.registry_key(chans[0][0])
         # A General message a domain bot owns (Omer @mentioned it / replied to it): the bot types for it,
         # main opens no typing task (07/11/2026, Omer msg 925).
+        # A chat main Kai never answers in (a domain bot's topic in the bots group, any other chat):
+        # auto_ack says other_chat, so main opens no typing there either. Before 01/12/2026 it did, and the
+        # topic header read "Kai and <bot>" typing (Omer msgs 23478 / 23481, topic 7819).
+        if chans and all(auto_ack.classify(a, c) == ("none", "other_chat") for a, c in chans):
+            _tlog("start-skip", "other_chat " + str(chat_id) + " thread=" + str(attr("message_thread_id")))
+            return
         owned = [auto_ack.bot_owned(a, c) for a, c in chans]
         if chans and all(owned):
             _tlog("start-skip", "bot-owned " + ",".join(f"{r}:{b}" for r, b in owned))

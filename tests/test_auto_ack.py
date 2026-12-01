@@ -335,3 +335,25 @@ def test_bot_chatter_opens_no_main_typing():
     assert auto_ack.bot_owned(a, c) == ("bot_chatter", "whatsapp")
     a, c = auto_ack.parse_channels(ch(f"@{auto_ack.MAIN_USERNAME} בקשה", chat_id=GEN, user_id="9010629958"))[0]
     assert auto_ack.bot_owned(a, c) is None
+
+
+# --- main Kai typing in a domain bot's topic (01/12/2026, Omer msgs 23478 / 23481, topic 7819) ----------------
+def test_bot_topic_opens_no_main_typing(monkeypatch):
+    import io
+    import typing_lease
+    import typing_session_start
+    opened = []
+    monkeypatch.setattr(typing_lease, "open_lease", lambda *a, **k: opened.append((a, k)))
+    monkeypatch.setattr(typing_session_start, "_tlog", lambda *a: None)
+    monkeypatch.setattr(auto_ack, "bot_reply_owner", lambda attrs: None)
+    cases = (
+        (ch("נעים להכיר", chat_id=GEN, message_thread_id="7819"), 0),   # a bot's topic
+        (ch("מה המהות שלך?", chat_id="-100555", message_id="5"), 0),     # any other chat
+        (ch("תבדוק את הלוז", chat_id=GEN), 1),                          # General: main types
+        (ch("תבדוק את הלוז"), 1),                                       # private: main types
+    )
+    for prompt, expect in cases:
+        opened.clear()
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"prompt": prompt})))
+        typing_session_start.main()
+        assert len(opened) == expect, prompt
