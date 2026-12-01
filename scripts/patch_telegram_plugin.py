@@ -413,6 +413,48 @@ def patch_poll_giveup(path: str) -> bool:
     return True
 
 
+# --- Topic-root reply is not a mention (01/12/2026, Omer msgs 23481 / 23486, topic 7819) ---
+# In a forum topic, Telegram sets reply_to_message on every plain message to the topic's
+# creation service message. Main Kai creates the domain bots' topics (createForumTopic,
+# 14/11/2026), so that root message is "from" main and isMentioned() read every untagged
+# message in a bot's topic as an implicit mention of main: main got it delivered and its
+# handleInbound sent 'typing' into the topic ("Kai and <bot>" in the header). A reply to the
+# topic root (reply_to_message.message_id == message_thread_id) is now not a mention; a real
+# reply to one of the bot's messages inside the topic still is. Same file for every bot.
+TOPIC_ROOT_MARKER = "kaiTopicRoot"
+TOPIC_ROOT_ANCHOR = "  if (ctx.message?.reply_to_message?.from?.username === botUsername) return true\n"
+TOPIC_ROOT_PATCH = (
+    "  const kaiRtm = ctx.message?.reply_to_message // kaiTopicRoot: topic root is not a reply\n"
+    "  const kaiIsTopicRoot = kaiRtm != null && (kaiRtm.message_id === ctx.message?.message_thread_id\n"
+    "    || (kaiRtm as { forum_topic_created?: unknown }).forum_topic_created != null)\n"
+    "  if (!kaiIsTopicRoot && kaiRtm?.from?.username === botUsername) return true\n"
+)
+
+
+def topic_root_patch_text(content: str):
+    """Content with the topic-root patch applied; unchanged if already applied; None if the anchor
+    is missing or not unique. Pure (no I/O) so tests run it on a copy of server.ts."""
+    if TOPIC_ROOT_MARKER in content:
+        return content
+    if content.count(TOPIC_ROOT_ANCHOR) != 1:
+        return None
+    return content.replace(TOPIC_ROOT_ANCHOR, TOPIC_ROOT_PATCH, 1)
+
+
+def patch_topic_root(path: str) -> bool:
+    with open(path, "r", encoding="utf-8") as f:
+        content = f.read()
+    if TOPIC_ROOT_MARKER in content:
+        return False
+    patched = topic_root_patch_text(content)
+    if patched is None:
+        print(f"[patch_telegram] topic_root anchor not found in {path}", file=sys.stderr)
+        return False
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(patched)
+    return True
+
+
 # --- Forum topics patch (multi-bot stage 1, 05/11/2026) ---
 # Lets a bot own one or more topics of a forum group: inbound meta carries
 # message_thread_id, the reply tool accepts it (text, files, buttons), the inbound
@@ -914,6 +956,10 @@ def main():
             topics_applied = patch_topics(path)
             verb5 = "patched" if topics_applied else "already patched or skipped"
             print(f"[patch_telegram] topics {verb5}: {path}", file=sys.stderr)
+
+        topic_root_applied = patch_topic_root(path)
+        print(f"[patch_telegram] topic_root {'patched' if topic_root_applied else 'already patched or skipped'}:"
+              f" {path}", file=sys.stderr)
 
         # Re-apply the read-only lock so plugin auto-updates can't revert the patch.
         # Only lock files that ended up fully patched (don't lock a file whose anchors
