@@ -15,7 +15,7 @@ import sys
 import win32crypt
 
 SECRETS_DIR = os.environ.get("GOLINK_SECRETS_DIR", "D:/KaiBots/golink/secrets")
-CRED_FILE = "idf_cred.dpapi"     # {"user": ..., "password": ...}
+CRED_FILE = "platform_cred.dpapi"     # {"user": ..., "password": ...}
 TOKEN_FILE = "bot_token.dpapi"   # {"token": ...}
 
 
