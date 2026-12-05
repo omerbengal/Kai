@@ -317,6 +317,9 @@ def route(msg: dict, cfg: dict, store: Store):
         return [{"do": "reply", "text": T_WAIT_MANAGER, "reply_to": mid}]
 
     if who == "omer":
+        m = CODE_RE.match((msg.get("text") or "").strip())
+        if m and store.get("awaiting_code") == "1":
+            return [{"do": "mfa_code", "code": m.group(1), "msg_id": mid, "chat": group_id}]
         items, unsupported, rest = extract(msg)
         openq = store.open_questions(group_id)
         target = q if (q and q["status"] == "open") else (openq[0] if len(openq) == 1 and not reply_to else None)

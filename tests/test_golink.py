@@ -13,6 +13,7 @@ sys.path.insert(0, "D:/Kai/bots/golink")
 import golink_core as core  # noqa: E402
 import golink_guard as guard  # noqa: E402
 import golink_bot  # noqa: E402
+golink_bot.LOG = os.path.join(tempfile.mkdtemp(prefix="golink_test_"), "golink.log")   # never the live bot log
 import golink_session  # noqa: E402
 
 GROUP = -100123
@@ -169,6 +170,13 @@ class TestRouting(Base):
         a = self.acts(msg(core.OMER_ID, "כן, תקצר גם את זה", mid=31, reply_to_message={"message_id": 900}))
         self.assertEqual([x["do"] for x in a], ["close_q", "manager"])
         self.assertEqual(a[1]["answer"], "כן, תקצר גם את זה")
+
+    def test_code_in_group_only_while_awaiting(self):
+        self.assertEqual(self.acts(msg(core.OMER_ID, "060651", mid=12)), [])
+        self.store.put("awaiting_code", "1")
+        self.assertEqual(self.acts(msg(core.OMER_ID, "060651", mid=12)),
+                         [{"do": "mfa_code", "code": "060651", "msg_id": 12, "chat": GROUP}])
+        self.assertEqual(self.acts(msg(GUEST, "060651", mid=13))[0]["do"], "guest")   # never a guest's code
 
     def test_dm_code_and_mfa(self):
         a = self.acts(msg(core.OMER_ID, "קוד: 123456", chat=core.OMER_ID, ctype="private"))

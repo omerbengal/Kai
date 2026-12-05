@@ -168,26 +168,29 @@ class Bot:
 
     # --- MFA code from Omer (called from the platform thread)
     def get_code(self, method):
+        """Wait for Omer's one-time code: his private chat with the bot OR the group (05/12/2026: he sent it in
+        the group). The code message is deleted at once; a code is useless after a few minutes anyway."""
         while not self.codes.empty():
             self.codes.get_nowait()
-        if method == "app":
-            text = "הפלטפורמה מבקשת אישור כניסה. תאשר באפליקציה בטלפון 🙏🏻"
-        else:
-            kind = "בהודעת SMS" if method == "sms" else "בשיחה"
-            text = (f"הפלטפורמה מבקשת קוד אימות ({kind}). שלח לי את הקוד בצ'אט הפרטי שלי, "
-                    f"לא כאן בקבוצה. מחכה עד 5 דקות.")
+        kind = {"sms": "בהודעת SMS", "call": "בשיחה", "app": "באפליקציית האימות"}.get(method, "")
+        text = (f"הפלטפורמה מבקשת קוד אימות ({kind}). שלח לי את הקוד (רק ספרות) בפרטי או כאן, "
+                f"ואני מוחק אותו מיד. מחכה עד 5 דקות.")
         body, ents = omer_mention(f"{OMER_NAME}, {text}")
+        self.store.put("awaiting_code", "1")
         try:
             self.tg.send(self.group, core.rtl(body), entities=ents)
-            self.dm_omer(text)
         except Exception as e:
-            log("get_code notify failed", e)
-        if method == "app":
-            return "app"
+            log("get_code group notify failed", e)
+        try:
+            self.dm_omer(text)
+        except Exception as e:      # 403 until Omer pressed Start in the bot's chat
+            log("get_code dm failed", e)
         try:
             return self.codes.get(timeout=CODE_WAIT_S)
         except queue.Empty:
             return None
+        finally:
+            self.store.put("awaiting_code", "0")
 
     # --- routing (poll thread)
     def handle(self, msg):
@@ -208,11 +211,15 @@ class Bot:
                              f"התעלמתי. כדי לאשר אותו מוסיפים את ה-id ל-allowed_users ב-config/golink.json.")
         elif d == "mfa_code":
             self.codes.put(a["code"])
+            chat = a.get("chat") or core.OMER_ID
             try:
-                self.tg.call("deleteMessage", chat_id=core.OMER_ID, message_id=a["msg_id"])
+                self.tg.call("deleteMessage", chat_id=chat, message_id=a["msg_id"])
             except Exception:
                 pass
-            self.dm_omer("קיבלתי את הקוד ✅")
+            try:
+                self.tg.send(chat, core.rtl("קיבלתי את הקוד ✅"))
+            except Exception:
+                pass
         elif d == "mfa_method":
             self.cfg["mfa_method"] = a["method"]
             save_cfg(self.cfg)
@@ -492,9 +499,9 @@ TASK = "KaiGolinkBot"
 TASK_XML = r"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Kai link-shortener bot for guests (bots/golink). Always on.</Description></RegistrationInfo>
-  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType></Principal></Principals>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Triggers>
-    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>
     <TimeTrigger><StartBoundary>2026-12-05T00:00:00</StartBoundary><Enabled>true</Enabled>
       <Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
   </Triggers>
@@ -517,7 +524,8 @@ def install_task():
     import subprocess
     xml = os.path.join(DATA, "KaiGolinkBot.xml")
     with open(xml, "w", encoding="utf-16") as f:
-        f.write(TASK_XML)
+        # schtasks refuses (Access is denied) a logon trigger / principal without the user (05/12/2026)
+        f.write(TASK_XML.replace("{user}", f"{os.environ.get('USERDOMAIN', '')}\{os.environ.get('USERNAME', 'Omer')}"))
     r = subprocess.run(["schtasks", "/create", "/f", "/tn", TASK, "/xml", xml], capture_output=True, text=True)
     print(r.returncode, r.stdout.strip(), r.stderr.strip())
     return r.returncode
