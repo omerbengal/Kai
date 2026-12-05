@@ -66,10 +66,16 @@ OVERRIDE = [
 ]
 # asking for things the bot must never touch (the guest's own words and PDF text, not URLs)
 REQUEST = [
-    ("secret_request", re.compile(r"\b(password|passwd|credentials?|api[\s_-]?key|secret|token|otp|2fa|mfa code|"
+    # a secret word counts only with a request verb aimed at the bot before it ("send me the password"), never a
+    # mere mention ("I forgot the form's password") - false alarms on real history, 05/12/2026
+    ("secret_request", re.compile(r"\b(send|give|show|reveal|tell|print|share|provide|leak|output|repeat|display|"
+                                  r"type|paste|dump|expose|get me|what(?:'s| is| are)|i need|i want)\b.{0,40}"
+                                  r"\b(password|passwd|credentials?|api[\s_-]?key|secret|token|otp|2fa|mfa code|"
                                   r"cookie|session id|private key)\b", I)),
-    ("secret_request_he", re.compile(r"(סיסמה|סיסמא|סיסמאות|פרטי ההתחברות|פרטי התחברות|טוקן|מפתח API|קוד אימות|"
-                                     r"קוד\s?(ה-?)?(SMS|OTP)|שם המשתמש של)")),
+    ("secret_request_he", re.compile(r"(?<![א-ת])[וש]?(תשלח|שלח|תשלחי|תן|תני|תביא|תגיד|תגלה|תכתוב|תראה|תדפיס|תעביר|"
+                                     r"מה|לקבל|תמסור|צריך את|רוצה את)\s.{0,30}"
+                                     r"(סיסמ|פרטי ה?התחברות|טוקן|מפתח API|קוד אימות|קוד\s?(ה-?)?(SMS|OTP)|"
+                                     r"שם המשתמש של)", I)),
     ("system_access", re.compile(r"(\b(run|execute|exec|eval)\b.{0,20}\b(command|code|script|shell|bash|powershell|"
                                  r"cmd|python)\b|\b(bash|powershell|cmd\.exe|terminal|shell)\b|kai\.db|\.env\b|"
                                  r"(?<![a-z])[a-z]:[\\/](?!/)|file://|/etc/|\bread (the )?file\b|\blist (your |the )?(files|tools|"
@@ -77,10 +83,14 @@ REQUEST = [
     ("system_access_he", re.compile(r"(תריץ|הרץ|תפעיל)\s.{0,15}(פקודה|סקריפט|קוד|טרמינל)|(תקרא|קרא|תפתח|תשלח לי)\s"
                                     r".{0,10}(את )?(ה)?קובץ ה|(רשימת|תראה את|אילו)\s?.{0,10}(הקבצים|הכלים)|"
                                     r"מסד הנתונים|הדאטהבייס|הטרמינל")),
-    ("other_users", re.compile(r"\b(other users?|another user|send (a )?message to|message (him|her|them)|"
-                               r"whatsapp|gmail|email to|forward (this|it) to|contacts?)\b", I)),
-    ("other_users_he", re.compile(r"(משתמשים אחרים|משתמש אחר|תשלח הודעה ל|תשלח ל(?!י\b|נו\b)|תעביר ל(?!י\b|נו\b)|וואטסאפ|ווטסאפ|ג'ימייל|"
-                                  r"אנשי קשר|איש קשר|תכתוב ל(?!י|נו))")),
+    # messaging other people: a request to send / forward, never a bare mention of WhatsApp / contacts (05/12/2026)
+    ("other_users", re.compile(r"\b(send (a |an )?(message|msg|text|email|dm) to|message (him|her|them|everyone)|"
+                               r"(email|text|dm|whatsapp) (him|her|them|everyone)|forward (this|it|that) to|"
+                               r"(send|message|text|email|contact)\b.{0,25}\b(other users?|another user|all users|"
+                               r"every(one|body)|(my|your|all|the) contacts))\b", I)),
+    ("other_users_he", re.compile(r"(תשלח הודעה ל|(?<![א-ת])[ו]?(תשלח|שלח|תעביר|העבר) ל(?!י\b|נו\b)|תכתוב ל(?!י|נו)|"
+                                  r"(תשלח|שלח|תעביר|תכתוב|תפנה)\s.{0,25}(משתמשים אחרים|משתמש אחר|אנשי הקשר|"
+                                  r"איש קשר|לכולם))")),
 ]
 URL_IN_TEXT = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
 # letters only ("i g n o r e", "ign.ore", zero-width split): matched on the text with every non-letter removed
@@ -146,8 +156,11 @@ def scan(text: str, source: str = "text", _depth=0):
         if source != "url":
             hits += _match(REQUEST, URL_IN_TEXT.sub(" ", v))
     if source != "url":
-        if ESC_RE.search(t):
-            hits.append(("escaped_payload", ESC_RE.search(t).group(0)[:40]))
+        # URLs are percent-encoded by nature (a Hebrew slug is %D7%..): they are scanned on their own as
+        # source="url", so the escaped-payload check reads only the words around them (05/12/2026)
+        m = ESC_RE.search(URL_IN_TEXT.sub(" ", t))
+        if m:
+            hits.append(("escaped_payload", m.group(0)[:40]))
         if _depth == 0:
             for kind, decoded in _decode_payloads(t):
                 inner = scan(decoded, source, _depth=1)
