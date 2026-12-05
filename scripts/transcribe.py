@@ -31,7 +31,7 @@ BOT_TOKEN = os.environ["KAI_TELEGRAM_BOT_TOKEN"]
 
 INITIAL_PROMPT = (
     "שיחה בעברית עם עוזר אישי בשם קאי. הדובר מערבב לפעמים מילים באנגלית. "
-    "שמות: <partner>, <contact>, <contact>, עומר , <contact> . "
+    "שמות: <partner>, <contact>, <contact>, עומר בנדור, <contact> בנדור. "
     "שעות בפורמט 7:53, 16:30, 20:00. "
     "מונחים: קאי, טבלה, ACK, listener.md, worker, agent, CLAUDE.md, תזכורת, משימה."
 )
@@ -59,10 +59,10 @@ def build_prompt() -> str:
     return INITIAL_PROMPT + (" מילים: " + ", ".join(vocab) + "." if vocab else "")
 
 
-# Omer's surname is , one word (05/12/2026: "<contact> " came out of a voice note).
-# Whole words only, so "בן גלילי" / "בן גלעד" stay; ו/ש/ל prefixes ("של ", "ו") are kept.
+# The surname (placeholder here: בנדור) is one word (05/12/2026: "<contact> בן דור" came out of a voice note).
+# Whole words only, so "בן דורמן" / "בן דורי" stay; ו/ש/ל prefixes ("של בן דור", "ובן דור") are kept.
 REGEX_CORRECTIONS = [
-    (re.compile(r"(?<![א-ת])([ושל]?)בן[ -]גל(?![א-ת])"), r"\1"),
+    (re.compile(r"(?<![א-ת])([ושל]?)בן[ -]דור(?![א-ת])"), r"\1בנדור"),
 ]
 
 

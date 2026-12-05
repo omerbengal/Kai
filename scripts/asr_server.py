@@ -44,7 +44,7 @@ CUBLAS_BIN = os.path.join(os.path.dirname(sys.executable), "..", "Lib", "site-pa
 # Tuned on 8 of Omer's voice notes (30/10/2026). Kai's long Groq vocabulary prompt made
 # this model invent whole sentences ("הצעות ועדת הכספים לסדר-היום"); this short one -
 # names plus one sentence showing English words in Latin letters - did not.
-PROMPT = "קאי, <partner>, <contact>, נואיד, . תבדוק ב-dashboard את ה-agent וב-WhatsApp."
+PROMPT = "קאי, <partner>, <contact>, נואיד, בנדור. תבדוק ב-dashboard את ה-agent וב-WhatsApp."
 OPTIONS = dict(
     language="he", beam_size=5, initial_prompt=PROMPT,
     condition_on_previous_text=False, vad_filter=True,

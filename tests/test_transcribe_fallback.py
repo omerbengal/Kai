@@ -137,10 +137,10 @@ def test_group_ack_never_touches_messages_rows():
     assert T.ack_in_private_chat("-1004297864522") is False
 
 
-def test_surname__correction():
-    # Omer's surname is one word (05/12/2026); other names that start with "" stay.
-    assert T.apply_corrections("<contact> ") == "<contact> "
-    assert T.apply_corrections("של בן-גל") == "של "
-    assert T.apply_corrections("ו הגיע") == "ו הגיע"
-    assert T.apply_corrections("בן גלילי") == "בן גלילי"
-    assert T.apply_corrections("בן גלעד") == "בן גלעד"
+def test_surname_correction():
+    # Omer's surname is one word (05/12/2026); other names that start with "בן דור" stay.
+    assert T.apply_corrections("<contact> בן דור") == "<contact> בנדור"
+    assert T.apply_corrections("של בן-דור") == "של בנדור"
+    assert T.apply_corrections("ובן דור הגיע") == "ובנדור הגיע"
+    assert T.apply_corrections("בן דורמן") == "בן דורמן"
+    assert T.apply_corrections("בן דורי") == "בן דורי"
