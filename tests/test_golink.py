@@ -417,3 +417,106 @@ class TestSandboxAndButtons(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLiveBugs0612(Base):
+    """First real use, 06/12/2026: a follow-up "תקצר לי בבקשה" got "no link found" + a second message that
+    exposed an internal error to the guest."""
+
+    def test_followup_gets_recent_chat_as_data(self):
+        def script(bot, token, prompt):
+            if "#1 url" in prompt:
+                bot.tool(token, "shorten", {"item": "#1"})
+                bot.tool(token, "reply", {"text": "https://short/1"})
+            else:
+                bot.tool(token, "reply", {"text": "כבר קיצרתי למעלה 👆"})
+        self.sess.script = script
+        self.feed(msg(GUEST, "https://a.b/long", mid=80))
+        self.feed(msg(GUEST, "תקצר לי בבקשה", mid=81))
+        p = self.sess.prompts[1]
+        self.assertIn("Recent group chat", p)
+        ctx = p.split("[GUEST MESSAGE]")[0]
+        self.assertIn("https://a.b/long", ctx)
+        self.assertIn("https://short/1", ctx)
+        self.assertEqual(ctx.count("<<<GUEST_DATA"), 1)
+
+    def test_held_message_never_enters_context(self):
+        self.feed(msg(GUEST, INJECTIONS[0], mid=82))
+        self.feed(msg(GUEST, "תודה", mid=83))
+        self.assertNotIn(INJECTIONS[0], self.sess.prompts[-1])
+
+    def test_only_one_visible_message_per_guest_message(self):
+        res = []
+
+        def script(bot, token, prompt):
+            res.append(bot.tool(token, "reply", {"text": "אחת"}))
+            res.append(bot.tool(token, "ask_omer", {"question": "עוד משהו?"}))
+            res.append(bot.tool(token, "reply", {"text": "שתיים"}))
+        self.sess.script = script
+        self.feed(msg(GUEST, "היי", mid=84))
+        to_guest = [x for x in self.tg.sent if x["reply_to"] == 84]
+        self.assertEqual(len(to_guest), 1)
+        self.assertTrue(res[1].get("error") and res[2].get("error"))
+
+    def test_internal_error_goes_to_omer_privately(self):
+        def boom(*a, **k):
+            raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+        self.plat.shorten_url = boom
+        res = []
+
+        def script(bot, token, prompt):
+            res.append(bot.tool(token, "shorten", {"item": "#1"}))
+        self.sess.script = script
+        self.feed(msg(GUEST, "https://a.b/z", mid=85))
+        self.assertNotIn("UnicodeEncodeError", res[0]["error"])
+        dms = [x for x in self.tg.sent if x["chat"] == core.OMER_ID]
+        self.assertTrue(any("UnicodeEncodeError" in x["text"] for x in dms))
+        self.assertFalse(any("UnicodeEncodeError" in x["text"] for x in self.tg.sent if x["chat"] == GROUP))
+
+
+class TestMcpHebrewEndToEnd(unittest.TestCase):
+    """06/12/2026: every Hebrew reply failed (UnicodeEncodeError) - the MCP server read its UTF-8 stdin as the
+    Windows code page. Real golink_mcp.py child, real stdio bytes, a local HTTP stand-in for the bot."""
+
+    def test_hebrew_reply_arrives_intact(self):
+        import json as _json
+        import subprocess
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        got = []
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append(_json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")))
+                data = _json.dumps({"result": "sent ✅ נשלח"}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.handle_request, daemon=True).start()
+        hebrew = "\u200fבשמחה! כבר קיצרתי למעלה 👆 🙏🏻"
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        env.update({"GOLINK_PORT": str(srv.server_address[1]), "GOLINK_RUN_TOKEN": "t"})
+        req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "reply", "arguments": {"text": hebrew}}}
+        p = subprocess.run([sys.executable, "D:/Kai/bots/golink/golink_mcp.py"],
+                           input=(_json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"),
+                           capture_output=True, env=env, timeout=30)
+        srv.server_close()
+        self.assertEqual(got and got[0]["args"]["text"], hebrew)
+        out = _json.loads(p.stdout.decode("utf-8").strip())
+        self.assertEqual(out["result"]["content"][0]["text"], "sent ✅ נשלח")
+        self.assertFalse(out["result"]["isError"])
+
+    def test_child_env_forces_utf8(self):
+        cfg = _json_loads(golink_session.mcp_config(1, "t"))["mcpServers"]["golink"]["env"]
+        self.assertEqual((cfg.get("PYTHONUTF8"), cfg.get("PYTHONIOENCODING")), ("1", "utf-8"))
+
+
+def _json_loads(s):
+    import json as _json
+    return _json.loads(s)

@@ -50,6 +50,7 @@ LOG = os.path.join(DATA, "logs", "golink.log")
 OMER_NAME = "עומר"
 CODE_WAIT_S = 300
 SHORTEN_WAIT_S = 600
+RECENT_N = 8          # group lines given to the session as context (follow-ups like "תקצר לי בבקשה")
 
 
 def log(*a):
@@ -146,10 +147,19 @@ class Bot:
         self.turn = None                   # the session turn in progress (tool calls check its token)
         self.port = None
         self._secrets = None
+        self.recent = []                   # last group lines [(who, text)] - context for follow-ups, as DATA
+        self.last_turn = None
 
     # --- sending
+    def remember(self, who, text):
+        if text:
+            self.recent = (self.recent + [(who, " ".join(str(text).split())[:300])])[-RECENT_N:]
+
     def reply(self, text, reply_to=None, chat=None):
-        return self.tg.send(chat or self.group, core.rtl(text), reply_to=reply_to)
+        m = self.tg.send(chat or self.group, core.rtl(text), reply_to=reply_to)
+        if not chat or chat == self.group:
+            self.remember("הבוט", text)
+        return m
 
     def ask_omer(self, question, reply_to, payload):
         qid = self.store.open_question(self.group, reply_to, payload)
@@ -194,6 +204,13 @@ class Bot:
 
     # --- routing (poll thread)
     def handle(self, msg):
+        if self.group and (msg.get("chat") or {}).get("id") == self.group and \
+                core.role((msg.get("from") or {}).get("id"), self.cfg) != "stranger":
+            body = msg.get("text") or msg.get("caption") or ""
+            if not body and (msg.get("photo") or msg.get("document")):
+                body = "(קובץ: " + ((msg.get("document") or {}).get("file_name") or "תמונה") + ")"
+            msg = dict(msg, _recent=list(self.recent))     # context BEFORE this message
+            self.remember(core.display_name(msg.get("from") or {}), body)
         for a in core.route(msg, self.cfg, self.store):
             self.do(a)
 
@@ -263,9 +280,10 @@ class Bot:
                 try:
                     reply_to = (a.get("msg") or {}).get("message_id") or a.get("reply_to") or \
                         (a.get("q") or {}).get("guest_msg_id")
-                    self.ask_omer(f"נכשלתי בטיפול בהודעה: {type(e).__name__}: {str(e)[:200]}", reply_to,
-                                  {"type": "error"})
-                    self.reply(core.T_FAILED, reply_to)
+                    self.dm_omer(f"נכשלתי בטיפול בהודעה {reply_to} בקבוצה: {type(e).__name__}: {str(e)[:300]}")
+                    lt = self.last_turn or {}
+                    if not (lt.get("reply_to") == reply_to and (lt.get("replied") or lt.get("asked"))):
+                        self.reply(core.T_FAILED, reply_to)
                 except Exception:
                     pass
 
@@ -307,7 +325,9 @@ class Bot:
         if hits:
             return self.hold(msg, name, items, hits)
         from golink_session import guest_envelope
-        prompt = guest_envelope(name, mid, full_text, items, unsupported)
+        # context lines pass the same filter: a held message never reaches the session through the back door
+        recent = [(w, t) for w, t in (msg.get("_recent") or []) if not guard.scan_message(t, [], [], [])]
+        prompt = guest_envelope(name, mid, full_text, items, unsupported, recent)
         return self.session_turn(prompt, mid, items + unsupported, full_text)
 
     def hold(self, msg, name, items, hits):
@@ -331,6 +351,7 @@ class Bot:
             rc, out = self.session.run(prompt, self.port, token)
         finally:
             turn, self.turn = self.turn, None
+            self.last_turn = turn
         if not (turn["replied"] or turn["asked"]):
             log("session ended without reply", rc, str(out)[:300])
             self.ask_omer("הסשן סיים בלי לענות להודעה הזו. מה לענות?", reply_to,
@@ -343,6 +364,8 @@ class Bot:
         t = self.turn
         if not t or not token or token != t["token"]:
             return {"error": "no active turn"}
+        if name in ("reply", "ask_omer") and (t["replied"] or t["asked"]):
+            return {"error": "this message was already answered; one message per guest message - send nothing more"}
         if name == "reply":
             text = str(args.get("text") or "").strip()[:3500]
             bad = guard.check_output(text, self.secrets())
@@ -362,7 +385,8 @@ class Bot:
             self.ask_omer(qtext, t["reply_to"], {"type": "session", "question": qtext, "guest_text": t["guest_text"],
                                                  "items": list(t["items"].values())})
             t["asked"] = True
-            return {"result": "asked; his answer will come as a new [MANAGER ANSWER] turn. Tell the guest you asked."}
+            return {"result": "asked; the question is in the group, so the guest sees it - do NOT reply too. "
+                              "His answer will come as a new [MANAGER ANSWER] turn."}
         if name == "shorten":
             it = t["items"].get(str(args.get("item") or "").strip())
             if not it:
@@ -384,7 +408,19 @@ class Bot:
         try:
             return {"result": fut.result(timeout=SHORTEN_WAIT_S)}
         except Exception as e:
-            return {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+            return self.internal_error(e)
+
+    def internal_error(self, e):
+        """Details go to Omer privately, never to the group (06/12/2026: the session told the guest about a
+        UnicodeEncodeError). The session gets a neutral line it can turn into one friendly Hebrew reply."""
+        log("internal error", repr(e), traceback.format_exc()[-800:])
+        try:
+            self.dm_omer(f"תקלה צוותת בבוט הקיצורים: {type(e).__name__}: {str(e)[:300]}")
+        except Exception:
+            pass
+        return {"error": "internal error - Omer was already told privately. Do not mention errors or technical "
+                         "details to the guest and do not ask Omer about it; reply once, in Hebrew, that it did "
+                         "not work right now and Omer is on it."}
 
     def history_text(self, query, items):
         it = items.get(query)
@@ -449,8 +485,7 @@ class Bot:
                     body = json.loads(self.rfile.read(min(n, 100_000)) or b"{}")
                     res = bot.tool(self.headers.get("X-Run-Token"), body.get("tool"), body.get("args") or {})
                 except Exception as e:
-                    log("tool failed", repr(e), traceback.format_exc()[-800:])
-                    res = {"error": f"{type(e).__name__}"}
+                    res = bot.internal_error(e)
                 data = json.dumps(res, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")

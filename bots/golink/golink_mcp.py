@@ -77,6 +77,10 @@ def handle(req):
 
 
 def main():
+    # Claude Code speaks UTF-8 JSON over stdio; Windows would decode it with the code page (cp1255) and every
+    # Hebrew reply came out as mojibake + lone surrogates -> UnicodeEncodeError (06/12/2026)
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         line = line.strip()
         if not line:
