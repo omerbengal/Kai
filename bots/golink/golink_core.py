@@ -304,6 +304,20 @@ def route(msg: dict, cfg: dict, store: Store):
 
     if not group_id or chat.get("id") != group_id:
         return []
+    pending = {str(u).lstrip("@").lower() for u in cfg.get("pending_usernames", [])}
+
+    def _pending(u):
+        return bool(u.get("username")) and u["username"].lower() in pending and role(u.get("id"), cfg) == "stranger"
+    if msg.get("new_chat_members"):
+        # Omer named a guest by @username (the Bot API cannot turn it into an id): pin the numeric id the
+        # first time that username shows up, then it is an ordinary allowed_users entry (06/12/2026)
+        appr = [{"do": "approve_pending", "user_id": m["id"], "username": m["username"], "name": display_name(m)}
+                for m in msg["new_chat_members"] if not m.get("is_bot") and _pending(m)]
+        if appr:
+            return appr
+    if who == "stranger" and not frm.get("is_bot") and _pending(frm):
+        return [{"do": "approve_pending", "user_id": uid, "username": frm["username"], "name": display_name(frm),
+                 "msg": msg}]
     if msg.get("new_chat_members"):
         # someone was added (06/12/2026: the join was consumed silently, so the guest's id was lost until he
         # wrote). Report each new non-allowed person at once, with the id, so Omer can approve right away.

@@ -205,6 +205,20 @@ class Bot:
             self.jobs.put(a)
         elif d == "close_q":
             self.store.close_question(a["qid"], a["answer"])
+        elif d == "approve_pending":
+            cfg = load_cfg()
+            ids = [int(x) for x in cfg.get("allowed_users", [])]
+            if a["user_id"] not in ids:
+                cfg["allowed_users"] = ids + [a["user_id"]]
+            cfg["pending_usernames"] = [u for u in cfg.get("pending_usernames", [])
+                                        if str(u).lstrip("@").lower() != a["username"].lower()]
+            save_cfg(cfg)
+            self.cfg = cfg
+            self.dm_omer(f"אישרתי את @{a['username']} ({a['name']}, user id {a['user_id']}) - "
+                         f"נוסף ל-allowed_users לפי ה-id.")
+            if a.get("msg"):
+                for x in core.route(a["msg"], self.cfg, self.store):
+                    self.do(x)
         elif d == "report_stranger":
             if self.store.note_stranger(a["user_id"], a["name"]):
                 verb = "הצטרף לקבוצה" if a.get("joined") else "כתב בקבוצה"

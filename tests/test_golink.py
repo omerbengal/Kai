@@ -153,6 +153,20 @@ class TestRouting(Base):
         self.bot.do(a[0])
         self.assertIn("4242", self.tg.sent[-1]["text"])
 
+    def test_pending_username_pinned_to_id_then_guest(self):
+        from unittest import mock
+        cfg = dict(CFG, allowed_users=list(CFG.get("allowed_users", [])), pending_usernames=["@NewGuy"])
+        m = msg(5151, "https://a.b")
+        m["from"]["username"] = "newguy"
+        a = core.route(m, cfg, self.store)
+        self.assertEqual([(x["do"], x["user_id"]) for x in a], [("approve_pending", 5151)])
+        saved = []
+        with mock.patch.object(golink_bot, "load_cfg", lambda: dict(cfg)),                 mock.patch.object(golink_bot, "save_cfg", saved.append):   # never the live config
+            self.bot.do(dict(a[0], msg=None))
+        self.assertIn(5151, saved[0]["allowed_users"])
+        self.assertEqual(saved[0]["pending_usernames"], [])
+        self.assertEqual(core.role(5151, saved[0]), "guest")
+
     def test_other_chat_and_foreign_dm_ignored(self):
         self.assertEqual(self.acts(msg(GUEST, "https://a.b", chat=-999)), [])
         self.assertEqual(self.acts(msg(GUEST, "123456", chat=GUEST, ctype="private")), [])
