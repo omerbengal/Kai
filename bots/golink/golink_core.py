@@ -304,6 +304,11 @@ def route(msg: dict, cfg: dict, store: Store):
 
     if not group_id or chat.get("id") != group_id:
         return []
+    if msg.get("new_chat_members"):
+        # someone was added (06/12/2026: the join was consumed silently, so the guest's id was lost until he
+        # wrote). Report each new non-allowed person at once, with the id, so Omer can approve right away.
+        return [{"do": "report_stranger", "user_id": m["id"], "name": display_name(m), "joined": True}
+                for m in msg["new_chat_members"] if not m.get("is_bot") and role(m.get("id"), cfg) == "stranger"]
     if who == "stranger":
         if frm.get("is_bot") or uid is None:
             return []

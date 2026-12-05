@@ -207,7 +207,8 @@ class Bot:
             self.store.close_question(a["qid"], a["answer"])
         elif d == "report_stranger":
             if self.store.note_stranger(a["user_id"], a["name"]):
-                self.dm_omer(f"מישהו שלא ברשימת המורשים כתב בקבוצה של הבוט: {a['name']} (user id {a['user_id']}). "
+                verb = "הצטרף לקבוצה" if a.get("joined") else "כתב בקבוצה"
+                self.dm_omer(f"מישהו שלא ברשימת המורשים {verb} של הבוט: {a['name']} (user id {a['user_id']}). "
                              f"התעלמתי. כדי לאשר אותו מוסיפים את ה-id ל-allowed_users ב-config/golink.json.")
         elif d == "mfa_code":
             self.codes.put(a["code"])

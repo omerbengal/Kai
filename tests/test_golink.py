@@ -144,6 +144,15 @@ class TestRouting(Base):
         self.assertEqual([s["chat"] for s in self.tg.sent], [core.OMER_ID])
         self.assertEqual(self.sess.prompts, [])
 
+    def test_join_reports_new_member_with_id(self):
+        m = msg(core.OMER_ID, "")
+        m["new_chat_members"] = [{"id": 4242, "first_name": "New", "is_bot": False},
+                                 {"id": 99, "first_name": "Bot", "is_bot": True}]
+        a = self.acts(m)
+        self.assertEqual([(x["do"], x["user_id"], x.get("joined")) for x in a], [("report_stranger", 4242, True)])
+        self.bot.do(a[0])
+        self.assertIn("4242", self.tg.sent[-1]["text"])
+
     def test_other_chat_and_foreign_dm_ignored(self):
         self.assertEqual(self.acts(msg(GUEST, "https://a.b", chat=-999)), [])
         self.assertEqual(self.acts(msg(GUEST, "123456", chat=GUEST, ctype="private")), [])
