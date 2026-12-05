@@ -135,3 +135,12 @@ def test_group_ack_never_touches_messages_rows():
     # looked up in / written to the `messages` table, and the private-ACK lookup is not used for it.
     assert T.ack_in_private_chat("${KAI_TELEGRAM_CHAT_ID}") is True
     assert T.ack_in_private_chat("-1004297864522") is False
+
+
+def test_surname__correction():
+    # Omer's surname is one word (05/12/2026); other names that start with "" stay.
+    assert T.apply_corrections("<contact> ") == "<contact> "
+    assert T.apply_corrections("של בן-גל") == "של "
+    assert T.apply_corrections("ו הגיע") == "ו הגיע"
+    assert T.apply_corrections("בן גלילי") == "בן גלילי"
+    assert T.apply_corrections("בן גלעד") == "בן גלעד"
