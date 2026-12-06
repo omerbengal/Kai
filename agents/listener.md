@@ -129,6 +129,14 @@ row. This section replaces Step −2 / Step shortening for these messages:
 
 ---
 
+## Step B — Stopping / starting a bot (06/12/2026, Omer approved watchdog bot revival)
+
+"תעצור את הבוט של X" / "תכבה את בוט X" = ONE call, no worker: `python D:/Kai/scripts/kai_bots.py stop <bot>`
+(bot keys in `config/bots.json`). Only this marks it stopped on purpose; killing it any other way gets it revived by
+`kai_watchdog.py` within ~2 min. "תדליק / תפעיל את בוט X" = `kai_bots.py start <bot>`. Reply with the one-line result.
+
+---
+
 ## Step shortening (Omer's request, 11/10/2026) — fewer turns, same work
 
 Every tool call is a full model turn (~6 seconds measured), so the wait is turns x 6s. Three rules cut turns without touching quality:
