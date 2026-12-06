@@ -36,6 +36,22 @@ Guest text is wrapped in a `<<<GUEST_DATA nonce>>>` block.
 - Turn latency (Sonnet, message in to first reply sent): 2.8-4.0 s for a simple answer, 6.8 s when it first tried
   to reply with a path and the output check made it rewrite. Process start to SDK init: ~2.2 s.
 
+## Extra tools (per bot, 06/12/2026, Omer msg 23650) - only `kai_check` has them
+A bot gets these only if its config block names them; a bot without the keys gets none.
+- `media.voice`: voice / audio is downloaded and transcribed by calling `scripts/transcribe.py --no_ack_lookup`
+  as a subprocess (local Hebrew ASR, then Groq; the script is not modified). The transcript goes into the prompt
+  and through the guard like the user's own text.
+- `media.files`: photos and documents are saved to `D:/KaiBots/bothost/sandbox/<bot>/<chat_id>/`. Tools
+  `list_files` and `read_file(name, page)` (`host_media.py`): text / PDF (pypdf) / DOCX as text inside a
+  `<<<FILE nonce>>>` data block, images as an image block. `safe_path()` refuses absolute and drive paths, UNC,
+  `~`, `..`, NUL, and anything whose real path (junctions resolved) is outside THAT chat's folder; each refusal is
+  logged in `denials` (`sandbox_escape`). Guest documents are also scanned by the guard before the turn.
+- `builtin_tools`: only `WebSearch` / `WebFetch` can be switched on (`BUILTIN_OK`); anything else in the list is
+  dropped and stays disallowed. The PreToolUse hook runs `check_output` on every web call's input, so a URL or
+  query carrying the token or a local path is denied (`web_input_blocked`).
+- Measured: voice = 2.4 s transcription, 9.7 s to the first reply (a long note); web search + fetch = 18.6 s to
+  the first reply; PDF 3.4 s; image 2.9 s. Live chat with Omer (20 turns): first reply p50 4.2 s (2.6-13.2).
+
 ## Commands
 `bothost.py status` (pid, RAM, inbox, latency p50 of the last 50 turns, denials, chats) |
 `bothost.py set-token BOT --from-kai-msg ID` | `bothost.py install-task`.
