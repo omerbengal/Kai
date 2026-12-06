@@ -1,10 +1,14 @@
 #!/usr/bin/env python
 """Bot host on the Claude Agent SDK - one process, many bots, an agent turn only when a message arrives
-(06/12/2026, Omer msgs 23638-23646; plan in msg 23645). A PARALLEL trial: main Kai, the domain bots and golink
-are not touched.
+(06/12/2026, Omer msgs 23638-23646; plan in msg 23645). Since 06/12 (msg 23670, migration phase 1) it also runs
+golink (kind "golink", host_golink.py); main Kai and the other domain bots are not touched.
 
-  python bothost.py run                 poll every enabled bot (single instance, lock file)
-  python bothost.py status              bots, chats, open inbox, latency + RAM of the running process
+  python bothost.py run                 poll every enabled bot (single instance, lock file); the config is
+                                        re-read every 15 s: bots are added / removed / restarted one by one
+  python bothost.py status              bots, sessions, chats, open inbox, latency + RAM of the running process
+  python bothost.py enable|disable BOT  flip bots.BOT.enabled (hot, the other bots keep running)
+  python bothost.py rollback golink     back to the old runner (disable here + start task KaiGolinkBot)
+  python bothost.py cutover golink      old runner -> host (disable + stop the old task, enable here)
   python bothost.py set-token BOT --from-kai-msg ID   read a BotFather token from kai.db (never printed)
   python bothost.py install-task        Windows task KaiBotHost: at logon + every 5 min, IgnoreNew
 
@@ -106,6 +110,19 @@ class BotRuntime:
     @property
     def owner(self):
         return self.host.owner_id
+
+    async def start(self):
+        self.me = await asyncio.to_thread(self.tg.call, "getMe")
+        for iid, upd, ra in self.store.inbox_open(self.name):      # anything a crash left behind
+            self.host.schedule(self, iid, upd, ra)
+        self.poll_task = asyncio.create_task(self.poll())
+        log("started", self.name, "@" + self.me.get("username", "?"))
+
+    async def stop(self):
+        """stop polling; turns already running finish on their own (each is its own task)."""
+        t = getattr(self, "poll_task", None)
+        if t:
+            t.cancel()
 
     def secret_values(self):
         if self._secret_values is None:
@@ -471,13 +488,36 @@ class BotRuntime:
 
 
 # ------------------------------------------------------------------ the host
+def block_sig(bcfg):
+    return json.dumps(bcfg, sort_keys=True, ensure_ascii=False)
+
+
+def night_now():
+    """True inside Kai's night window (02:00-05:00 local, scripts/night_mode.py) while night mode is on."""
+    try:
+        import night_mode
+        return night_mode.is_enabled() and night_mode.in_quiet_window()
+    except Exception:
+        return False
+
+
 class Host:
-    def __init__(self, cfg, store):
+    """Runs every enabled bot. The config is re-read every RECONCILE_S: a bot that was added / enabled starts,
+    one that was removed / disabled / changed stops (or restarts) - the others keep running. A bot with
+    "night_mode": true is stopped in Kai's night window and started after it. Idle sessions are closed after
+    their idle_close_s. The KaiBotHost task (every 5 min, IgnoreNew + lock) is the watchdog of the whole host."""
+    RECONCILE_S = 15
+
+    def __init__(self, cfg, store, cfg_loader=None):
         self.cfg, self.store = cfg, store
+        self.cfg_loader = cfg_loader or core.load_cfg
         self.owner_id = int(cfg["owner_id"])
         self.sem = asyncio.Semaphore(int(cfg.get("max_parallel_turns", 2)))
         self.chat_locks = {}
-        self.bots = {}
+        self.bots = {}            # name -> runtime
+        self.sigs = {}            # name -> config block signature it was started with
+        self.failed = {}          # name -> (signature, time, error) of the last failed start (no tight retry)
+        self.stopping = {}        # name -> task
 
     def schedule(self, bot, iid, update, received_at):
         asyncio.get_running_loop().create_task(self.run_one(bot, iid, update, received_at))
@@ -490,24 +530,103 @@ class Host:
             async with self.sem:         # and a cap on parallel CLI processes overall
                 await bot.process(iid, update, received_at)
 
+    def make_runtime(self, name, bcfg):
+        if bcfg.get("kind") == "golink":
+            import host_golink
+            return host_golink.GolinkRuntime(self, name, bcfg, log)
+        tg = core.TG(core.load_secret(bcfg["secret"])["token"])
+        return BotRuntime(self, name, bcfg, tg)
+
+    def desired(self, cfg, night=None):
+        night = night_now() if night is None else night
+        return {n: b for n, b in (cfg.get("bots") or {}).items()
+                if b.get("enabled") and not (night and b.get("night_mode"))}
+
+    async def start_bot(self, name, bcfg):
+        sig = block_sig(bcfg)
+        f = self.failed.get(name)
+        if f and f[0] == sig and time.time() - f[1] < 60:
+            return
+        rt = self.make_runtime(name, bcfg)
+        try:
+            await rt.start()
+        except Exception as e:
+            self.failed[name] = (sig, time.time(), repr(e)[:300])
+            log("start failed", name, repr(e)[:300])
+            return
+        self.failed.pop(name, None)
+        self.bots[name], self.sigs[name] = rt, sig
+        log("bot on", name, getattr(rt, "kind", "simple"))
+
+    async def stop_bot(self, name, why, wait=False):
+        """stop one bot in the background (golink lets a running turn finish first); the others keep going.
+        The same name is not started again until its stop is complete."""
+        rt = self.bots.pop(name, None)
+        self.sigs.pop(name, None)
+        if rt is None:
+            return
+        log("bot off", name, why)
+
+        async def _stop():
+            try:
+                await rt.stop()
+            except Exception as e:
+                log("stop failed", name, repr(e)[:300])
+            finally:
+                self.stopping.pop(name, None)
+                log("bot stopped", name)
+        self.stopping[name] = asyncio.create_task(_stop())
+        if wait:
+            t = self.stopping.get(name)
+            if t:
+                await t
+
+    async def reconcile(self):
+        try:
+            cfg = self.cfg_loader()
+        except Exception as e:
+            log("config unreadable, keeping the running bots", repr(e)[:200])
+            return
+        self.cfg = cfg
+        want = self.desired(cfg)
+        for name in list(self.bots):
+            if name not in want:
+                await self.stop_bot(name, "disabled / removed / night")
+            elif block_sig(want[name]) != self.sigs.get(name):
+                await self.stop_bot(name, "config changed")
+        for name, bcfg in want.items():
+            if name not in self.bots and name not in self.stopping:
+                await self.start_bot(name, bcfg)
+
+    async def reaper(self):
+        while True:
+            await asyncio.sleep(30)
+            for rt in list(self.bots.values()):
+                s = getattr(rt, "session", None)
+                if s is not None:
+                    try:
+                        await s.reap()
+                    except Exception as e:
+                        log("reap failed", rt.name, repr(e)[:200])
+
     async def main(self):
         for k in list(os.environ):
             if k.startswith(CHILD_ENV_DROP):
                 os.environ.pop(k)
-        tasks = []
-        for name, bcfg in (self.cfg.get("bots") or {}).items():
-            if not bcfg.get("enabled"):
-                continue
-            tg = core.TG(core.load_secret(bcfg["secret"])["token"])
-            bot = BotRuntime(self, name, bcfg, tg)
-            bot.me = await asyncio.to_thread(tg.call, "getMe")
-            self.bots[name] = bot
-            for iid, upd, ra in self.store.inbox_open(name):      # anything a crash left behind
-                self.schedule(bot, iid, upd, ra)
-            tasks.append(asyncio.create_task(bot.poll()))
-            log("started", name, "@" + bot.me.get("username", "?"))
-        tasks.append(asyncio.create_task(self.heartbeat()))
-        await asyncio.gather(*tasks)
+        hb = asyncio.create_task(self.heartbeat())
+        rp = asyncio.create_task(self.reaper())
+        try:
+            while True:
+                await self.reconcile()
+                await asyncio.sleep(self.RECONCILE_S)
+        finally:
+            hb.cancel()
+            rp.cancel()
+            for name in list(self.bots):
+                try:
+                    await asyncio.wait_for(self.stop_bot(name, "host exit", wait=True), 60)
+                except BaseException:
+                    pass
 
     async def heartbeat(self):
         import psutil
@@ -516,10 +635,12 @@ class Host:
             try:
                 kids = p.children(recursive=True)
                 self.store.put("hb", json.dumps({"ts": time.time(), "pid": p.pid, "rss_mb": round(
-                    p.memory_info().rss / 2**20, 1), "children": len(kids)}))
+                    p.memory_info().rss / 2**20, 1), "children": len(kids), "bots": {
+                    n: (rt.status() if hasattr(rt, "status") else {"kind": "simple"}) for n, rt in self.bots.items()},
+                    "failed": {n: f[2] for n, f in self.failed.items()}}, ensure_ascii=False))
             except Exception:
                 pass
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)
 
 
 # ------------------------------------------------------------------ CLI
@@ -569,6 +690,12 @@ def status(store):
         out["turns"] = len(rows)
         out["first_reply_s"] = {"p50": round(fr[len(fr) // 2], 1), "min": round(fr[0], 1), "max": round(fr[-1], 1)}
         out["last"] = [[round(a, 1), round(b, 1), k, r, c] for a, b, k, r, c in rows[:5]]
+    try:
+        hb = json.loads(store.get("hb") or "{}")
+        out["bots"], out["failed"] = hb.get("bots"), hb.get("failed")
+        out["hb_age_s"] = round(time.time() - hb.get("ts", 0))
+    except ValueError:
+        pass
     out["denials"] = dict(store.q("SELECT kind, COUNT(*) FROM denials GROUP BY kind"))
     out["chats"] = store.q("SELECT bot, chat_id, type, title, approved FROM chats")
     return out
@@ -624,10 +751,98 @@ def set_token(bot, kai_msg_id):
     return 0
 
 
+CONFIG_PATH = core.CONFIG
+OLD_TASKS = {"golink": "KaiGolinkBot"}     # bot -> the Windows task of its old runner (instant rollback)
+
+
+def set_enabled(bot, value, path=None):
+    """flip bots.<bot>.enabled in the config (atomic write). The running host picks it up within RECONCILE_S."""
+    path = path or CONFIG_PATH
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    if bot not in (cfg.get("bots") or {}):
+        raise SystemExit(f"no bot {bot!r} in {path}")
+    cfg["bots"][bot]["enabled"] = bool(value)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(path + ".tmp", path)
+
+
+def golink_lock_pid():
+    try:
+        import psutil
+        pid = int(open("D:/KaiBots/golink/golink.lock").read().strip())
+        return pid if psutil.pid_exists(pid) else None
+    except Exception:
+        return None
+
+
+def schtasks(*args):
+    import subprocess
+    r = subprocess.run(["schtasks", *args], capture_output=True, text=True)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def rollback(bot, wait_s=900):
+    """back to the old runner: disable in the host, wait until the host let go of the bot (a running turn
+    finishes first), then re-enable and start the old task. One command, ~20 s when the bot is idle."""
+    if bot not in OLD_TASKS:
+        raise SystemExit(f"no old runner known for {bot!r}")
+    t0 = time.time()
+    set_enabled(bot, False)
+    host = running_pid()
+    while host and golink_lock_pid() == host and time.time() - t0 < wait_s:
+        time.sleep(1)
+    print(schtasks("/change", "/tn", OLD_TASKS[bot], "/enable"))
+    print(schtasks("/run", "/tn", OLD_TASKS[bot]))
+    for _ in range(30):
+        pid = golink_lock_pid()
+        if pid and pid != host:
+            print(f"rolled back: old runner pid {pid}, {time.time() - t0:.0f}s")
+            return 0
+        time.sleep(1)
+    print("old task started but no lock yet - check D:/KaiBots/golink/logs/golink.log")
+    return 1
+
+
+def cutover(bot, wait_s=60):
+    """old runner -> host: disable + stop the old task's process, enable here, wait until the host holds the
+    lock. Check first that the bot is idle (principle 4). ~13-15 s without a poller; Telegram keeps the updates."""
+    if bot not in OLD_TASKS:
+        raise SystemExit(f"no old runner known for {bot!r}")
+    import psutil
+    host = running_pid()
+    if not host:
+        raise SystemExit("the host is not running - start it first: schtasks /run /tn KaiBotHost")
+    t0 = time.time()
+    print(schtasks("/change", "/tn", OLD_TASKS[bot], "/disable"))
+    old = golink_lock_pid()
+    if old and old != host:
+        p = psutil.Process(old)
+        if "golink_bot.py" not in " ".join(p.cmdline()):
+            raise SystemExit(f"lock pid {old} is not golink_bot.py - not killing it")
+        p.kill()
+        p.wait(10)
+    set_enabled(bot, True)
+    while golink_lock_pid() != host and time.time() - t0 < wait_s:
+        time.sleep(0.5)
+    ok = golink_lock_pid() == host
+    print(f"{'moved' if ok else 'NOT moved'}: host pid {host}, {time.time() - t0:.0f}s")
+    return 0 if ok else 1
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
+    if cmd == "cutover" and len(argv) == 3:
+        return cutover(argv[2])
     if cmd == "install-task":
         return install_task()
+    if cmd in ("enable", "disable") and len(argv) == 3:
+        set_enabled(argv[2], cmd == "enable")
+        print(f"{argv[2]}: {cmd}d - the running host applies it within {Host.RECONCILE_S}s")
+        return 0
+    if cmd == "rollback" and len(argv) == 3:
+        return rollback(argv[2])
     if cmd == "set-token" and len(argv) == 5 and argv[3] == "--from-kai-msg":
         return set_token(argv[2], argv[4])
     store = core.Store()
