@@ -519,6 +519,100 @@ def gave_up_text(attempts: int) -> str:
     )
 
 
+# --- the bots (06/12/2026) ----------------------------------------------------------------------
+# The PC crashed at ~09:35 on 06/12. This watchdog brought main Kai back, but nothing revived the
+# bots (registration, miluim, ...): only night mode starts them, at 05:00, so Omer's message to the
+# registration bot sat unanswered. Now each cycle also revives a dead bot, with the same shape as
+# main Kai: one notice, at most 3 attempts, then ONE alert and stop. Left alone: a bot with
+# "enabled": false in config/bots.json, one stopped on purpose (`kai_bots.py stop <bot>`), one with
+# no token yet, and every bot during the night-mode quiet window (main() returns before this).
+BOT_WATCH_FILE = "D:/Kai/tmp/bot_watch.json"
+BOT_LOCK_TTL = 240                   # seconds to let a triggered bot boot before judging it again
+
+
+def _schtasks_hidden(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW).returncode
+
+
+def _load_bot_watch() -> dict:
+    try:
+        with open(BOT_WATCH_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_bot_watch(data: dict):
+    try:
+        os.makedirs(os.path.dirname(BOT_WATCH_FILE), exist_ok=True)
+        with open(BOT_WATCH_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def _names(titles: list) -> str:
+    return ", ".join(titles)
+
+
+def check_bots(now_ts: float = None):
+    """Revive dead bot sessions. Never raises: a broken bot check must not stop main Kai's check."""
+    try:
+        import kai_bots
+        bots = kai_bots.load_config()
+    except Exception as e:
+        log_to_db("bots_check_failed", f"config: {e}")
+        return
+    now_ts = now_ts if now_ts is not None else datetime.now().timestamp()
+    watch = _load_bot_watch()
+    started, recovered, gave_up = [], [], []
+    for name, cfg in bots.items():
+        title = cfg.get("title") or name
+        try:
+            skip = (cfg.get("enabled") is False or kai_bots.is_held_off(name)
+                    or not os.path.exists(os.path.join(cfg.get("state_dir", ""), ".env")))
+            if skip:
+                watch.pop(name, None)  # never revive it, and forget any half-done round
+                continue
+            st = watch.get(name) or {}
+            if kai_bots.bot_session_pid(cfg):
+                if st.get("attempts"):
+                    recovered.append(title)
+                    log_to_db("bot_restart_success", f"{name} back up after {st['attempts']} attempt(s)")
+                watch.pop(name, None)
+                continue
+            if now_ts - st.get("last_try", 0) < BOT_LOCK_TTL:
+                continue  # still booting from the last try
+            attempts = int(st.get("attempts", 0))
+            if attempts >= MAX_RESTART_ATTEMPTS:
+                if not st.get("gave_up"):
+                    st["gave_up"] = True
+                    gave_up.append(title)
+                    log_to_db("bot_restart_gave_up", f"{name}: attempts={attempts}")
+                watch[name] = st
+                continue
+            line = kai_bots.start_bot(name, cfg, run=_schtasks_hidden, wait_s=3)
+            watch[name] = {"attempts": attempts + 1, "last_try": now_ts}
+            log_to_db("bot_restart_attempt", f"{line}; attempt={attempts + 1}/{MAX_RESTART_ATTEMPTS}")
+            if attempts == 0:
+                started.append(title)
+        except Exception as e:
+            log_to_db("bots_check_failed", f"{name}: {e}")
+    _save_bot_watch(watch)
+    if started:
+        what = f"הבוט {started[0]} נפל" if len(started) == 1 else f"הבוטים {_names(started)} נפלו"
+        send_telegram(f"‏⚠️ {what}, מפעיל מחדש...")
+    if recovered:
+        what = f"הבוט {recovered[0]} חזר" if len(recovered) == 1 else f"הבוטים {_names(recovered)} חזרו"
+        send_telegram(f"‏✅ {what} לפעול")
+    if gave_up:
+        what = (f"הבוט {gave_up[0]} לא עולה" if len(gave_up) == 1
+                else f"הבוטים {_names(gave_up)} לא עולים")
+        send_telegram(f"‏❌ {what}, {MAX_RESTART_ATTEMPTS} ניסיונות הפעלה נכשלו. הפסקתי לנסות.\n"
+                      f"‏כדי לנסות שוב, תכתוב לי \"תפעיל את הבוט\" עם השם שלו.")
+
+
 def main():
     # Claude is deliberately down overnight. Every check below would read that as a
     # crash: it would restart the session within two minutes and push three alerts
@@ -526,7 +620,7 @@ def main():
     # the morning's first real check starts from a clean slate rather than
     # announcing a "recovery" that was really just the scheduled startup.
     if night_mode.should_stand_down("kai_watchdog"):
-        for f in (DOWN_FILE, LOCK_FILE, ATTEMPTS_FILE, GAVE_UP_FILE):
+        for f in (DOWN_FILE, LOCK_FILE, ATTEMPTS_FILE, GAVE_UP_FILE, BOT_WATCH_FILE):
             _remove(f)
         return
 
@@ -539,6 +633,8 @@ def main():
         # Could not read the process list (a starving PC). Unknown is not "down": no restart.
         log_to_db("check_unknown", "process list unreadable; no action this cycle")
         return
+
+    check_bots()
 
     down_cycles = _read_int(DOWN_FILE)
 

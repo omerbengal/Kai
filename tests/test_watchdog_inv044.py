@@ -14,7 +14,7 @@ def setup(monkeypatch, tmp_path, state=False, retry=False):
     for name in ("DOWN_FILE", "LOCK_FILE", "ATTEMPTS_FILE", "GAVE_UP_FILE", "RETRY_HANDLED_FILE"):
         monkeypatch.setattr(W, name, str(tmp_path / name.lower()))
     monkeypatch.setattr(W.night_mode, "should_stand_down", lambda *_a, **_k: False)
-    for fn in ("check_reaction_channel", "check_telegram_patch", "check_low_memory"):
+    for fn in ("check_reaction_channel", "check_telegram_patch", "check_low_memory", "check_bots"):
         monkeypatch.setattr(W, fn, lambda: None)
     monkeypatch.setattr(W, "claude_state", lambda: state)
     monkeypatch.setattr(W, "retry_requested", lambda: retry)

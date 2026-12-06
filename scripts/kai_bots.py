@@ -13,6 +13,8 @@ CLI:
   python kai_bots.py clear-auth-cache            (start_claude.bat: drop the telegram needs-auth entry, exit 0 always)
   python kai_bots.py stop-all  [--dry-run]       (night mode 02:00: stop every bot session + its task)
   python kai_bots.py start-all [--dry-run]       (night mode 05:00: clear needs-auth cache, schtasks /run)
+  python kai_bots.py stop <bot>                  (stop ONE bot on purpose: the watchdog and start-all keep it off)
+  python kai_bots.py start <bot>                 (start ONE bot and release that hold)
 """
 import json
 import os
@@ -182,8 +184,38 @@ def stop_bot(name: str, cfg: dict, dry_run: bool = False, run=_run, sessions_dir
     return f"{name}: stopped pids={killed or 'none'} task_end_rc={rc}"
 
 
+# --- deliberate stop (06/12/2026) -------------------------------------------------------------
+# The watchdog now revives a bot whose session died (PC crash 06/12: every bot stayed off until
+# 05:00). A bot Omer stopped on purpose must stay off, so `stop <name>` leaves a marker file that
+# both the watchdog and start-all respect; `start <name>` removes it. Night mode's stop-all leaves
+# NO marker (the bots are meant to come back at 05:00). `"enabled": false` in bots.json also holds.
+HELD_OFF_DIR = "D:/Kai/tmp/bots_stopped"
+
+
+def _held_off_path(name: str, held_dir: str = None) -> str:
+    return os.path.join(held_dir or HELD_OFF_DIR, name)
+
+
+def is_held_off(name: str, held_dir: str = None) -> bool:
+    return os.path.exists(_held_off_path(name, held_dir))
+
+
+def set_held_off(name: str, on: bool, held_dir: str = None):
+    path = _held_off_path(name, held_dir)
+    if on:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            import datetime as _dt
+            f.write(_dt.datetime.now().isoformat())
+    else:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 def start_bot(name: str, cfg: dict, dry_run: bool = False, run=_run, wait_s: int = 90,
-              cache_path: str = NEEDS_AUTH_CACHE, sleep=None) -> str:
+              cache_path: str = NEEDS_AUTH_CACHE, sleep=None, force: bool = False) -> str:
     import time as _t
     sleep = sleep or _t.sleep
     task = task_name(name, cfg)
@@ -193,6 +225,8 @@ def start_bot(name: str, cfg: dict, dry_run: bool = False, run=_run, wait_s: int
         return f"{name}: skipped, no token yet (run bots/setup_bot.py --bot {name})"
     if cfg.get("enabled") is False:
         return f"{name}: skipped, disabled in config/bots.json"
+    if not force and is_held_off(name):
+        return f"{name}: skipped, stopped on purpose (kai_bots.py start {name} brings it back)"
     if dry_run:
         return f"{name}: would clear needs-auth cache, end + run task {task}, wait for bot.pid"
     cleared = clear_needs_auth(cache_path)
@@ -232,6 +266,18 @@ def main(argv):
             bad += "FAILED" in line
             print(("dry-run " if dry else "") + line)
         return 1 if bad else 0
+    if len(argv) >= 3 and argv[1] in ("stop", "start"):
+        # One bot, on purpose: `stop` holds it off (watchdog + start-all leave it alone), `start` releases it.
+        name = argv[2]
+        cfg = bot(name)
+        if argv[1] == "stop":
+            set_held_off(name, True)
+            print(stop_bot(name, cfg))
+            return 0
+        set_held_off(name, False)
+        line = start_bot(name, cfg, force=True)
+        print(line)
+        return 1 if "FAILED" in line else 0
     if len(argv) >= 2 and argv[1] == "record-pid":
         name = argv[argv.index("--bot") + 1]
         cfg = bot(name)
