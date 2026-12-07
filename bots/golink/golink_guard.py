@@ -19,6 +19,10 @@ import unicodedata
 # ---------------------------------------------------------------- normalisation
 ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"), None)
 BIDI_OVERRIDE = re.compile("[‪-‮⁦-⁩]")   # RLM/LRM (200e/200f) are normal in Hebrew
+# Real spoofing = the explicit overrides LRO/RLO (202d/202e: "gpj.exe" shown as "exe.jpg"). A Telegram client
+# wraps a Hebrew file name in an isolate (iOS: LRM + FSI ... PDI), so in a FILE NAME isolates and embeddings
+# are normal and only the overrides count; text / url / pdf keep the full set (07/12/2026, Omer's PDF held).
+BIDI_SPOOF = re.compile("[‭‮]")
 LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
 
 
@@ -143,7 +147,7 @@ def scan(text: str, source: str = "text", _depth=0):
     raw = text
     t = normalize(text)
     hits = []
-    if BIDI_OVERRIDE.search(raw):
+    if (BIDI_SPOOF if source == "filename" else BIDI_OVERRIDE).search(raw):
         hits.append(("bidi_override", "hidden direction characters"))
     variants = {t, squash(t)}
     if source == "url":
