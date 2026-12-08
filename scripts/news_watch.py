@@ -222,7 +222,14 @@ ROUTINE_RE = re.compile(
     r"class action|shareholders? who (lost|suffered)|investors? who lost|investor alert|shareholder alert|lawsuit|"
     r"law firm|securities fraud|investigation (of|on behalf)|deadline|rosen law|pomerantz|levi & korsinsky|bragar|"
     r"to (webcast|host|present|participate|report|announce|release)|conference call|earnings call|webcast|"
-    r"investor (conference|day)|fireside chat|annual (general )?meeting|^retransmission", re.I)
+    r"investor (conference|day)|fireside chat|annual (general )?meeting|^retransmission|"
+    # law-firm / lawsuit ads (08/12/2026, Omer msg 10616: "Sued for Securities Law Violations - Contact the DJS Law
+    # Group", "Kaplan Fox Encourages ... Investors with Significant Losses to Contact the Firm")
+    r"sued|securities (law|laws|litigation|claims?)|law (group|offices?)|llp|discuss your rights|"
+    r"contact the firm|(investors?|shareholders?) (with|who have|that) (significant )?loss|lead plaintiff|"
+    r"class period|breach of fiduciary|shareholder rights|investors? (are )?(encouraged|reminded)|"
+    r"kaplan fox|faruqi|glancy|bernstein liebhard|robbins geller|hagens berman|schall law|gross law|"
+    r"portnoy|bronstein|kessler topaz|rigrodsky|halper sadeh|ademi|monteverde|kirby mcinerney|block & leviton", re.I)
 
 
 def routine(it):

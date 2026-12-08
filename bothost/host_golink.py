@@ -50,6 +50,41 @@ TOOL_SCHEMAS = {   # same names / descriptions as golink_mcp.py, so a resumed se
 STOP = object()
 
 
+def retryable(e):
+    """browser-level failures worth one retry on a fresh browser; never a login / not-ready / no-link error
+    (a retry there would only send Omer a second MFA prompt)."""
+    name = type(e).__name__
+    if name in ("PlatformNotReady", "LoginFailed"):
+        return False
+    s = repr(e)
+    return name == "error" or any(k in s for k in ("different thread", "Target closed", "has been closed",
+                                                   "Event loop is closed", "Connection closed", "Browser closed"))
+
+
+def kill_profile_browser():
+    """kill only the Chromium processes started with golink's own profile dir (never Omer's Chrome)."""
+    import subprocess
+    prof = os.path.normpath(os.environ.get("GOLINK_PROFILE_DIR", "D:/KaiBots/golink/browser_profile")).lower()
+    nw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:   # wmic, not Get-CimInstance (minutes on this PC)
+        out = subprocess.run(["wmic", "process", "where", "name='chrome.exe'", "get", "processid,commandline",
+                              "/format:list"], capture_output=True, text=True, timeout=60,
+                             creationflags=nw).stdout
+        pids, cmd = [], ""
+        for line in out.splitlines():
+            if line.startswith("CommandLine="):
+                cmd = line[12:]
+            elif line.startswith("ProcessId=") and line[10:].strip().isdigit():
+                if prof.replace("\\", "/") in cmd.lower().replace("\\", "/"):
+                    pids.append(line[10:].strip())
+                cmd = ""
+        for pid in pids:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", pid], capture_output=True, timeout=30, creationflags=nw)
+        gb.log("killed golink browser pids", pids)
+    except Exception as e:
+        gb.log("kill_profile_browser failed", repr(e)[:200])
+
+
 class HostedBot(gb.Bot):
     """golink's Bot with stoppable worker loops (the originals loop forever; a host must be able to remove a
     bot without restarting the others)."""
@@ -75,30 +110,46 @@ class HostedBot(gb.Bot):
             finally:
                 self.jobs.task_done()
 
+    PLATFORM_IDLE_CLOSE_S = 120
+
+    def _drop_platform(self):
+        """close the browser on this (the platform) thread; if Playwright cannot close it, kill the Chromium
+        that still holds the profile, or the next launch fails on the locked profile (08/12/2026)."""
+        if not self._platform:
+            return
+        try:
+            self._platform.close()
+        except Exception as e:
+            gb.log("platform close failed, killing its browser", repr(e)[:200])
+            kill_profile_browser()
+        self._platform = None
+
     def platform_loop(self):
+        """08/12/2026 fix: the browser stayed open from 18:45 to 13:30 the next day and Playwright's sync API
+        then failed with greenlet 'Cannot switch to a different thread' (a script.google.com link Omer sent).
+        Now the browser closes after PLATFORM_IDLE_CLOSE_S idle (the login lives in the profile, so the next
+        job reopens it signed in), and a failed job is retried once on a fresh browser."""
         self._platform = None
         while True:
-            item = self.pjobs.get()
+            try:
+                item = self.pjobs.get(timeout=self.PLATFORM_IDLE_CLOSE_S)
+            except queue.Empty:
+                self._drop_platform()
+                continue
             if item is STOP:
-                if self._platform:
-                    try:
-                        self._platform.close()      # Playwright objects are closed on their own thread
-                    except Exception:
-                        pass
-                    self._platform = None
+                self._drop_platform()       # Playwright objects are closed on their own thread
                 return
             fn, args, fut = item
-            try:
-                fut.set_result(fn(*args))
-            except Exception as e:
-                gb.log("platform job failed", repr(e), traceback.format_exc()[-1200:])
-                fut.set_exception(e)
-                if self._platform:
-                    try:
-                        self._platform.close()
-                    except Exception:
-                        pass
-                    self._platform = None
+            for attempt in (1, 2):
+                try:
+                    fut.set_result(fn(*args))
+                    break
+                except Exception as e:
+                    gb.log("platform job failed", f"attempt {attempt}", repr(e), traceback.format_exc()[-1200:])
+                    self._drop_platform()
+                    if attempt == 2 or not retryable(e):
+                        fut.set_exception(e)
+                        break
 
     def idle(self):
         # unfinished_tasks counts a job from put() until task_done(), so a job just taken off the queue
