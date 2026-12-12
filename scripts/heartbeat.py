@@ -169,6 +169,12 @@ def send_telegram(text: str, conn=None, alert=False, link=None, card_label=None,
     return tg_msg_id
 
 
+# Next nag time: 5 min after the scheduled trigger_at (no drift), but never in the past.
+# After downtime (crash, PC stuck at the login screen 12/12/2026) trigger_at+5 is still
+# hours behind, and stepping it 5 min per heartbeat sent a burst of ⏰ one per minute.
+NEXT_NAG_SQL = ("CASE WHEN datetime(trigger_at, '+5 minutes') > datetime('now') "
+                "THEN datetime(trigger_at, '+5 minutes') ELSE datetime('now', '+5 minutes') END")
+
 # A recurring reminder nags every 5 min until acknowledged, but gives up after this many
 # nags (24 x 5 min = 2h) and rolls forward to the next occurrence, so an unacknowledged
 # daily reminder cannot nag all the way into the following day.
@@ -266,7 +272,7 @@ def run_heartbeat():
                     # Re-nag: reset to pending in 5 minutes from original trigger_at (not 'now')
                     # Using trigger_at as base avoids sub-second drift turning 5min into 6min
                     cur.execute(
-                        "UPDATE reminders SET status = 'pending', trigger_at = datetime(trigger_at, '+5 minutes') WHERE id = ?",
+                        "UPDATE reminders SET status = 'pending', trigger_at = " + NEXT_NAG_SQL + " WHERE id = ?",
                         (rid,)
                     )
                 else:
@@ -279,7 +285,7 @@ def run_heartbeat():
                     nag_count += 1
                     if nag_count < MAX_RECURRING_NAGS:
                         cur.execute(
-                            "UPDATE reminders SET trigger_at = datetime(trigger_at, '+5 minutes'), "
+                            "UPDATE reminders SET trigger_at = " + NEXT_NAG_SQL + ", "
                             "nag_count = ? WHERE id = ?",
                             (nag_count, rid)
                         )

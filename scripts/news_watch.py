@@ -16,7 +16,7 @@ Sources (checked 04/12/2026 from this PC, with a plain descriptive User-Agent; n
                 both times, kai.db keeps the lag per source).
 Filter: a US ticker (Nasdaq / NYSE / NYSE American; OTC / TSX / CSE dropped), then the finviz quote page: exchange
   NASD / NYSE / AMEX, price $1-$50 (penny_watch universe), market cap <= MAX_CAP ($2B; "big caps" dropped), not an
-  ETF. Price = finviz live last (premarket included), % vs yesterday's close, volume vs normal (finviz Rel Volume,
+  ETF, and (since 11/12/2026) already up >= MIN_PCT (10%) vs yesterday's close at news time. Price = finviz live last (premarket included), % vs yesterday's close, volume vs normal (finviz Rel Volume,
   regular hours only).
 Alert (topic 117, scripts/topic_send.py, trading token): "🎯 שורה תחתונה", the headline as one everyday-Hebrew sentence
   (Groq, penny_watch.he_gist; English if that fails), publish time + source, price / % / volume, the link, and
@@ -61,10 +61,12 @@ TMP = "D:/Kai/tmp"
 LOCK_PATH = f"{TMP}/news_watch.lock"
 STATE_PATH = f"{TMP}/news_watch_state.json"
 TASK_NAME = "KaiNewsWatch"
-END_DATE = "2026-12-11"          # last day of the trial (Israel date)
+END_DATE = "2026-12-24"          # last day of the trial (Israel date); 2nd trial from 11/12 (narrow, MIN_PCT)
 HOURS = ("11:00", "23:00")       # Israel time, weekdays
 POLL_S, FINVIZ_S, RUN_S = 15, 30, 55
 MIN_PX, MAX_PX, MAX_CAP = 1.0, 50.0, 2e9
+MIN_PCT = 0.10                   # 11/12/2026 (Omer button news_back_move10): alert only if already up >= 10% vs
+                                 # yesterday's close at news time (07-10/12: 123/day -> ~10/day, 20 of 25 movers kept)
 MAX_AGE_MIN = 30                 # a release first seen later than this after publishing is not alerted
 SAME_SYM_MIN = 20
 UA = "KaiNewsWatch/1.0 (personal press-release reader; python-requests)"
@@ -277,6 +279,8 @@ def why_not(q):
         return f"price {q['price']}"
     if q["cap"] and q["cap"] > MAX_CAP:
         return f"big cap {q['cap'] / 1e9:.1f}B"
+    if MIN_PCT is not None and (q["pct"] is None or q["pct"] < MIN_PCT):
+        return f"move {q['pct'] * 100:+.1f}% < {MIN_PCT * 100:.0f}%" if q["pct"] is not None else "move unknown"
     return None
 
 
