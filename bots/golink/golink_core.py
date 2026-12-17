@@ -265,6 +265,24 @@ def role(user_id, cfg):
     return "stranger"
 
 
+# Omer's own link-free message counts as a request only when it is aimed at the bot (17/12/2026, Omer msgs
+# 23742 / 23746: his "קאי שאלה, ..." at 12:06 was dropped as chat). Aimed = the bot's name anywhere in the text
+# (not only at the start: "לא חייב להתחיל במילה קאי"), with a Hebrew prefix letter or two (לקאי, שקאי,
+# וקאי), or Kai in English; an @...bot mention; or a reply to one of the bot's own messages. Chat with the
+# guest that names none of these stays unanswered, as before.
+BOT_NAME_RE = re.compile(r"(?<![\u05d0-\u05eaA-Za-z])(?:[\u05d5\u05d4\u05dc\u05e9\u05d1\u05de\u05db]{0,2}"
+                         r"\u05e7\u05d0\u05d9|kai)(?![\u05d0-\u05eaA-Za-z])", re.I)
+BOT_MENTION_RE = re.compile(r"@\w*bot\b", re.I)
+
+
+def addressed_to_bot(msg: dict) -> bool:
+    text = msg.get("text") or msg.get("caption") or ""
+    if BOT_NAME_RE.search(text) or BOT_MENTION_RE.search(text):
+        return True
+    rt = msg.get("reply_to_message") or {}
+    return bool((rt.get("from") or {}).get("is_bot"))
+
+
 def display_name(frm):
     return " ".join(x for x in (frm.get("first_name"), frm.get("last_name")) if x) or str(frm.get("id"))
 
@@ -346,7 +364,9 @@ def route(msg: dict, cfg: dict, store: Store):
             return omer_answer(target, msg.get("text") or "", mid)
         if items or unsupported:
             return [{"do": "guest", "msg": msg, "name": "עומר (המנהל)"}]
-        return []   # Omer chatting in his own group is not a request
+        if addressed_to_bot(msg):
+            return [{"do": "guest", "msg": msg, "name": "עומר (המנהל)", "owner_q": True}]
+        return []   # Omer chatting in his own group (not aimed at the bot) is not a request
 
     return [{"do": "guest", "msg": msg, "name": display_name(frm)}]
 

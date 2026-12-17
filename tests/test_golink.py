@@ -494,6 +494,66 @@ class TestLiveBugs0612(Base):
         self.assertFalse(any("UnicodeEncodeError" in x["text"] for x in self.tg.sent if x["chat"] == GROUP))
 
 
+class TestOwnerQuestion1712(Base):
+    """17/12/2026 (Omer msgs 23742 / 23746): Omer's link-free question to the bot at 12:06 was dropped as chat.
+    Now a link-free message of his reaches the session when it is aimed at the bot - its name anywhere in the
+    text, an @...bot mention, or a reply to the bot - and plain chat with the guest is still ignored."""
+
+    def test_the_1206_message_now_reaches_the_session(self):
+        a = self.acts(msg(core.OMER_ID, "קאי שאלה, אם אני / האורח שולחים לך קובץ עם קישורים, "
+                                        "היית חוסם את זה או ממיר?", mid=53))
+        self.assertEqual([(x["do"], x.get("owner_q")) for x in a], [("guest", True)])
+
+    def test_name_anywhere_not_only_at_the_start(self):
+        for t in ("שאלה לקאי: אתה יודע לקצר וורד?", "תגיד קאי, מה עם קבצי אקסל?", "מה דעתך קאי?",
+                  "kai, can you shorten docx?", "וקאי, עוד שאלה"):
+            self.assertEqual([x["do"] for x in self.acts(msg(core.OMER_ID, t))], ["guest"], t)
+
+    def test_mention_and_reply_to_bot(self):
+        self.assertEqual([x["do"] for x in self.acts(msg(core.OMER_ID, "@kai_golink_bot יש לך היסטוריה?"))],
+                         ["guest"])
+        r = msg(core.OMER_ID, "למה ככה?", reply_to_message={"message_id": 5, "from": {"id": 1, "is_bot": True}})
+        self.assertEqual([x["do"] for x in self.acts(r)], ["guest"])
+
+    def test_plain_chat_with_the_guest_still_ignored(self):
+        for t in ("סתם הודעה", "אחי תשלח לי את זה אחר כך", "פיזיקאי ומוזיקאי נכנסים לבר", "@omer_e תבדוק",
+                  "חחח כן"):
+            self.assertEqual(self.acts(msg(core.OMER_ID, t)), [], t)
+        r = msg(core.OMER_ID, "כן", reply_to_message={"message_id": 6, "from": {"id": GUEST, "is_bot": False}})
+        self.assertEqual(self.acts(r), [])
+
+    def test_guest_routing_unchanged(self):
+        self.assertEqual([x["do"] for x in self.acts(msg(GUEST, "סתם הודעה"))], ["guest"])
+        self.assertFalse(self.acts(msg(GUEST, "קאי היי"))[0].get("owner_q"))
+
+    def test_owner_turn_is_answered_not_asked_back(self):
+        seen = {}
+
+        def script(bot, token, prompt):
+            seen["ask"] = bot.tool(token, "ask_omer", {"question": "מה לענות?"})
+            seen["reply"] = bot.tool(token, "reply", {"text": "PDF או תמונה מקבלים קישור מקוצר אחד לקובץ."})
+        self.sess.script = script
+        self.feed(msg(core.OMER_ID, "קאי שאלה, קובץ עם קישורים - חוסם או ממיר?", mid=90))
+        p = self.sess.prompts[-1]
+        self.assertIn("[MANAGER MESSAGE]", p)
+        self.assertIn("<<<GUEST_DATA", p)
+        self.assertIn("error", seen["ask"])
+        self.assertEqual(seen["reply"].get("result"), "sent")
+        self.assertEqual([x["text"].lstrip("\u200f") for x in self.tg.sent if x["reply_to"] == 90],
+                         ["PDF או תמונה מקבלים קישור מקוצר אחד לקובץ."])
+        self.assertEqual(self.store.open_questions(GROUP), [])
+
+    def test_owner_turn_without_answer_does_not_ask_omer(self):
+        self.sess.script = lambda bot, token, prompt: None
+        self.feed(msg(core.OMER_ID, "קאי, אתה שם?", mid=91))
+        self.assertEqual(self.store.open_questions(GROUP), [])
+        self.assertEqual(len([x for x in self.tg.sent if x["reply_to"] == 91]), 1)
+
+    def test_injection_from_owner_still_filtered(self):
+        self.feed(msg(core.OMER_ID, "קאי, " + INJECTIONS[0], mid=92))
+        self.assertTrue(all(INJECTIONS[0] not in p for p in self.sess.prompts))
+
+
 class TestMcpHebrewEndToEnd(unittest.TestCase):
     """06/12/2026: every Hebrew reply failed (UnicodeEncodeError) - the MCP server read its UTF-8 stdin as the
     Windows code page. Real golink_mcp.py child, real stdio bytes, a local HTTP stand-in for the bot."""

@@ -289,7 +289,7 @@ class Bot:
 
     def process(self, a):
         if a["do"] == "guest":
-            return self.guest_turn(a["msg"], a["name"])
+            return self.guest_turn(a["msg"], a["name"], owner_q=bool(a.get("owner_q")))
         if a["do"] == "manager":
             p = a["q"]["payload"]
             if p.get("type") != "session":
@@ -316,7 +316,7 @@ class Bot:
                     pdf_texts.append(guard.pdf_text(it["path"]))
         return items, unsupported, rest, pdf_texts
 
-    def guest_turn(self, msg, name):
+    def guest_turn(self, msg, name, owner_q=False):
         mid = msg.get("message_id")
         items, unsupported, rest, pdf_texts = self.prepare(msg)
         full_text = msg.get("text") or msg.get("caption") or ""
@@ -327,8 +327,8 @@ class Bot:
         from golink_session import guest_envelope
         # context lines pass the same filter: a held message never reaches the session through the back door
         recent = [(w, t) for w, t in (msg.get("_recent") or []) if not guard.scan_message(t, [], [], [])]
-        prompt = guest_envelope(name, mid, full_text, items, unsupported, recent)
-        return self.session_turn(prompt, mid, items + unsupported, full_text)
+        prompt = guest_envelope(name, mid, full_text, items, unsupported, recent, owner=owner_q)
+        return self.session_turn(prompt, mid, items + unsupported, full_text, owner_q=owner_q)
 
     def hold(self, msg, name, items, hits):
         """Injection / override suspicion: the session never sees it. Omer decides."""
@@ -343,10 +343,11 @@ class Bot:
         self.ask_omer(q, mid, {"type": "injection", "items": [dict(i) for i in items]})
         self.reply(core.T_HELD, mid)
 
-    def session_turn(self, prompt, reply_to, items, guest_text, manager=False):
+    def session_turn(self, prompt, reply_to, items, guest_text, manager=False, owner_q=False):
         token = secrets.token_hex(16)
         self.turn = {"token": token, "reply_to": reply_to, "items": {i["id"]: i for i in items if i.get("id")},
-                     "guest_text": guest_text, "replied": False, "asked": False, "manager": manager}
+                     "guest_text": guest_text, "replied": False, "asked": False, "manager": manager,
+                     "owner_q": owner_q}
         try:
             rc, out = self.session.run(prompt, self.port, token)
         finally:
@@ -354,6 +355,9 @@ class Bot:
             self.last_turn = turn
         if not (turn["replied"] or turn["asked"]):
             log("session ended without reply", rc, str(out)[:300])
+            if owner_q:     # Omer asked the bot himself: a question back to him would be noise
+                self.reply("לא הצלחתי לענות על זה כרגע, אפשר לנסות שוב בעוד רגע 🙏🏻", reply_to)
+                return
             self.ask_omer("הסשן סיים בלי לענות להודעה הזו. מה לענות?", reply_to,
                           {"type": "session", "question": "no answer", "guest_text": guest_text,
                            "items": list(turn["items"].values())})
@@ -377,6 +381,8 @@ class Bot:
             self.reply(text, t["reply_to"])
             t["replied"] = True
             return {"result": "sent"}
+        if name == "ask_omer" and t.get("owner_q"):
+            return {"error": "Omer himself wrote this message - answer him directly with reply, do not ask_omer"}
         if name == "ask_omer":
             qtext = str(args.get("question") or "").strip()[:1500]
             bad = guard.check_output(qtext, self.secrets())
