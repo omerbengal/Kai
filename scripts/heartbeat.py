@@ -31,6 +31,19 @@ except Exception:  # never let the tz helper stop reminders from firing
     local_tz = None
 JERUSALEM_TZ = timezone(timedelta(hours=3))  # legacy fallback only - use local_now()
 
+TASK_ALERTS_CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                  "config", "task_alerts.json")
+
+
+def task_alerts_enabled() -> bool:
+    """Task "due in ~Xh" nudges + "OVERDUE" alerts. Off since 18/12/2026 (Omer: "תכבה את זה").
+    Switch: config/task_alerts.json {"enabled": true|false}. Missing / broken file = off."""
+    try:
+        with open(TASK_ALERTS_CONFIG, encoding="utf-8") as f:
+            return bool(json.load(f).get("enabled", False))
+    except Exception:
+        return False
+
 
 def local_now():
     if local_tz is not None:
@@ -297,12 +310,16 @@ def run_heartbeat():
                 errors.append(f"reminder:{rid}:{e}")
 
         # Step 2: Task nudges (priority 5+, not overdue, with notification windows)
-        cur.execute(
-            "SELECT id, title, priority, due_at FROM tasks "
-            "WHERE status = 'open' AND due_at IS NOT NULL "
-            "AND due_at > datetime('now') AND priority >= 5"
-        )
-        tasks = cur.fetchall()
+        # Steps 2-3 run only when task alerts are on (config/task_alerts.json, off since 18/12/2026)
+        alerts_on = task_alerts_enabled()
+        tasks = []
+        if alerts_on:
+            cur.execute(
+                "SELECT id, title, priority, due_at FROM tasks "
+                "WHERE status = 'open' AND due_at IS NOT NULL "
+                "AND due_at > datetime('now') AND priority >= 5"
+            )
+            tasks = cur.fetchall()
 
         windows_high = [('12h', 12, 6), ('6h', 6, 3), ('3h', 3, 1.5), ('1.5h', 1.5, 0)]
         windows_normal = [('24h', 24, 12), ('12h', 12, 6), ('6h', 6, 3), ('3h', 3, 1.5), ('1.5h', 1.5, 0)]
@@ -340,11 +357,14 @@ def run_heartbeat():
                         errors.append(f"task:{tid}:{e}")
 
         # Step 3: Overdue tasks
-        cur.execute(
-            "SELECT id, title, priority FROM tasks "
-            "WHERE status = 'open' AND due_at < datetime('now')"
-        )
-        for tid, title, priority in cur.fetchall():
+        overdue = []
+        if alerts_on:
+            cur.execute(
+                "SELECT id, title, priority FROM tasks "
+                "WHERE status = 'open' AND due_at < datetime('now')"
+            )
+            overdue = cur.fetchall()
+        for tid, title, priority in overdue:
             cur.execute(
                 "SELECT id FROM task_notifications WHERE task_id = ? AND notification_type = 'overdue'",
                 (tid,)
