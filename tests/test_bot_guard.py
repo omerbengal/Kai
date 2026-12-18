@@ -132,3 +132,11 @@ def test_domain_bot_asks_in_general_only_as_itself():
     assert chk("miluim", "Bash", command='python D:/Kai/bots/bot_tg.py ask --bot wa --to whatsapp --text x')
     assert chk("miluim", "Bash", command='python D:/Kai/bots/bot_tg.py general-done --bot wa --chat 1 --tag-msg 2')
     assert chk("miluim", "Bash", command='python D:/Kai/bots/bot_tg.py ask-wait --bot miluim --id 5') is None
+
+
+def test_scheduled_auto_send_rules():
+    """18/12/2026: only code registers a scheduled send; only the WhatsApp bot sends one."""
+    for b in ("wa", "miluim"):
+        assert chk(b, "Bash", command="python D:/Kai/bots/bus.py schedule --from miluim --chat staff --text-file a.txt")
+    assert chk("wa", "Bash", command="python D:/Kai/bots/bus.py send-scheduled --bot wa --id 3") is None
+    assert chk("miluim", "Bash", command="python D:/Kai/bots/bus.py send-scheduled --bot miluim --id 3")

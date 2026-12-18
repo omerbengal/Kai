@@ -29,12 +29,15 @@ CLI (models; bots/guard.py makes sure --from / --bot is the calling bot itself):
                 any other file (xlsx, pdf, docx, csv...) as a WhatsApp document with its file name (13/11/2026);
                 programs, keys and secret-looking names are refused (wa.check_media)
   bus.py wait   --id N --bot B [--timeout 180]
+  bus.py send-scheduled --bot whatsapp --id N [--summary "..."]   a scheduled text (registered by code) to a chat
+                on the scheduler's wa_policy.scheduled_auto_send list: sent with no button (18/12/2026)
   bus.py status --id N | policy --bot B | audit [--today]
   bus.py check  --for B --chat C [--kind read|send]   read-only yes/no on wa_policy for bot B (WhatsApp bot,
                 before serving a General tag; --for, not --bot, so it is not a bus identity)
 Code only (guard blocks models from these):
   bus.py serve [--once]          the executor (task KaiBusServe), the only caller of bots/wa.py send
   bus.py approve-hook --bot B    UserPromptSubmit hook: Omer's busok:N / busno:N press
+  bus.py schedule --from B --chat C --text-file F   a scheduled task registers its exact text -> scheduled_id
 """
 import io
 import json
@@ -79,7 +82,14 @@ SCHEMA = [
       notified_delivered INTEGER DEFAULT 0, notified_stall INTEGER DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS audit (
       id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, request_id INTEGER, actor TEXT, event TEXT, detail TEXT)""",
+    # 18/12/2026 (Omer, voice in General: "אם זו משימה מתוזמנת אני לא רוצה שהוא יבקש ממני"): a scheduled task
+    # (a Windows task, never a model) registers the exact text here; the WhatsApp bot sends it without a button
+    # only if the chat is on that bot's wa_policy.scheduled_auto_send list. One use, SCHEDULED_MAX_AGE_S old max.
+    """CREATE TABLE IF NOT EXISTS scheduled (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL, chat TEXT NOT NULL, chat_name TEXT,
+      text TEXT NOT NULL, created_at TEXT, used_request_id INTEGER)""",
 ]
+SCHEDULED_MAX_AGE_S = 3600
 
 
 class BusError(Exception):
@@ -296,6 +306,76 @@ def approve(bot, rid, approval_id, db=None):
     return f"BUS_APPROVAL id={rid} approved"
 
 
+def auto_send_allowed(bot, chat_jid, config_path=None):
+    """True when bot B's scheduled sends to this chat go out without Omer's button (Omer decides the list:
+    wa_policy.scheduled_auto_send in config/bots.json; the chat must also be on B's send list)."""
+    import wa
+    lst = policy(bot, config_path).get("scheduled_auto_send", [])
+    al = wa.aliases(config_path or kai_bots.CONFIG)
+    return chat_jid in {al.get(x, x) for x in lst} and chat_jid in {al.get(x, x) for x in policy(bot, config_path).get("send", [])}
+
+
+def schedule(from_bot, chat, text, db=None):
+    """Register a scheduled send (code only: a Windows task, never a bot session - the guard blocks
+    `bus.py schedule` for every model and KAI_BOT is refused here). Returns (scheduled_id, chat_name)."""
+    import wa
+    if os.environ.get("KAI_BOT"):
+        raise BusError("schedule is code-only (a scheduled task), not a bot session")
+    if from_bot not in bots():
+        raise BusError(f"unknown bot {from_bot}")
+    text = (text or "").strip()
+    if not text:
+        raise BusError("empty text")
+    jid, name = wa.resolve_chat(chat)
+    if not auto_send_allowed(from_bot, jid):
+        raise BusError(f"'{name}' is not on {from_bot}'s scheduled_auto_send list (config/bots.json; Omer decides)")
+    c = conn(db)
+    sid = c.execute("INSERT INTO scheduled (from_bot, chat, chat_name, text, created_at) VALUES (?,?,?,?,?)",
+                    (from_bot, jid, name, text, now())).lastrowid
+    c.commit()
+    audit(c, None, from_bot, "scheduled", f"#{sid} {name} {len(text)} chars")
+    c.close()
+    return sid, name
+
+
+def send_scheduled(bot, sid, summary=None, db=None):
+    """The WhatsApp bot sends a registered scheduled text with no button: the text and chat come from the
+    registry (never from the tag message), the chat must still be on the scheduler's auto-send list."""
+    if "whatsapp" not in bots().get(bot, {}).get("caps", []):
+        raise BusError(f"{bot} has no whatsapp capability")
+    c = conn(db)
+    row = c.execute("SELECT *, (julianday('now') - julianday(created_at)) * 86400 AS age FROM scheduled WHERE id=?",
+                    (sid,)).fetchone()
+    if not row:
+        raise BusError(f"no scheduled send #{sid}: draft it for Omer's button as usual")
+    if row["used_request_id"]:
+        raise BusError(f"scheduled send #{sid} was already used (request {row['used_request_id']})")
+    if row["age"] > SCHEDULED_MAX_AGE_S:
+        raise BusError(f"scheduled send #{sid} is {int(row['age'] // 60)} min old (max {SCHEDULED_MAX_AGE_S // 60}):"
+                       " draft it for Omer's button as usual")
+    if not auto_send_allowed(row["from_bot"], row["chat"]):
+        raise BusError(f"'{row['chat_name']}' is no longer on {row['from_bot']}'s scheduled_auto_send list:"
+                       " draft it for Omer's button as usual")
+    payload = {"chat": row["chat"], "chat_name": row["chat_name"], "text": row["text"],
+               "scheduled_id": sid, "scheduled_from": row["from_bot"]}
+    cur = c.execute("INSERT INTO requests (from_bot, to_cap, kind, payload_json, summary, status, approval_id,"
+                    " created_at, approved_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (bot, "whatsapp", "wa_send", json.dumps(payload, ensure_ascii=False),
+                     summary or f"scheduled #{sid}", "draft", f"scheduled:{sid}:{row['from_bot']}", now(), now()))
+    rid = cur.lastrowid
+    took = c.execute("UPDATE scheduled SET used_request_id=? WHERE id=? AND used_request_id IS NULL", (rid, sid))
+    if took.rowcount != 1:  # a parallel call won the race: this request is never sent
+        c.execute("UPDATE requests SET status='cancelled' WHERE id=?", (rid,))
+        c.commit()
+        c.close()
+        raise BusError(f"scheduled send #{sid} was already used")
+    c.execute("UPDATE requests SET status='new' WHERE id=?", (rid,))
+    c.commit()
+    audit(c, rid, row["from_bot"], "auto_approved", f"scheduled #{sid} {row['chat_name']} {len(row['text'])} chars")
+    c.close()
+    return rid
+
+
 def cancel(bot, rid, db=None):
     c = conn(db)
     row = c.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
@@ -324,6 +404,8 @@ def execute(row, wa_mod=None):
     if row["kind"] == "wa_send":
         if not row["approval_id"]:
             raise BusError("no approval recorded - refusing to send")
+        if row["approval_id"].startswith("scheduled:") and not auto_send_allowed(p.get("scheduled_from", ""), p["chat"]):
+            raise BusError("scheduled auto-send: chat not on the auto-send list (anymore)")
         res = wa_mod.send(p["chat"], p["text"])
         try:  # 08/11/2026: "done" only when WhatsApp holds the whole approved text
             check = wa_mod.verify_sent(p["chat"], p["text"])
@@ -590,6 +672,17 @@ def main(argv):
                        "next": "show Omer the exact text + these buttons; after BUS_APPROVAL approved run wait"}
             else:
                 out = wait(rid, frm, int(_arg(argv, "--timeout", 120)))
+        elif cmd == "schedule":  # code only (guard): a scheduled task registers its exact text
+            check_draft_argv(argv)
+            text = read_text_file(_arg(argv, "--text-file")) if "--text-file" in argv else _arg(argv, "--text")
+            sid, name = schedule(_arg(argv, "--from"), _arg(argv, "--chat"), text)
+            out = {"scheduled_id": sid, "chat": name}
+        elif cmd == "send-scheduled":
+            b = _arg(argv, "--bot")
+            check_caller(b)
+            sid = int(_arg(argv, "--id"))
+            rid = send_scheduled(b, sid, _arg(argv, "--summary"))
+            out = dict(wait(rid, b, int(_arg(argv, "--timeout", 120))), scheduled_id=sid)
         elif cmd == "wait":
             b = _arg(argv, "--bot")
             check_caller(b)

@@ -396,3 +396,55 @@ def test_wa_send_document_payload(tmp_path):
     out = wa.send_media("1@g.us", str(doc), "כיתוב", sign=True, opener=opener)
     assert out["kind"] == "document" and out["file"] == "רשימה.xlsx"
     assert seen["body"]["media_path"] == os.path.abspath(str(doc)) and seen["timeout"] >= 60
+
+
+def _auto_cfg(monkeypatch, tmp_path, auto):
+    cfg = json.loads(json.dumps(CFG))
+    cfg["bots"]["miluim"]["wa_policy"]["scheduled_auto_send"] = auto
+    cfg["bots"]["miluim"]["wa_policy"]["send"] = ["staff", "other"]
+    cfgp = tmp_path / "bots.json"
+    cfgp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(bus, "bots", lambda config_path=None: kai_bots.load_config(str(cfgp)))
+
+
+def test_scheduled_send_goes_out_without_button(monkeypatch, tmp_path):
+    """18/12/2026 (Omer): a scheduled task's update to an approved group is sent with no button."""
+    db, posts = setup(monkeypatch, tmp_path)
+    _auto_cfg(monkeypatch, tmp_path, ["staff"])
+    sid, name = bus.schedule("miluim", "staff", "עדכון 08:00\nשורה \"עם מרכאות\"", db)
+    rid = bus.send_scheduled("whatsapp", sid, "עדכון", db)
+    assert bus.serve_once(db, FakeWa) == 1
+    assert FakeWa.sent == [("111@g.us", "עדכון 08:00\nשורה \"עם מרכאות\"")]
+    assert bus.wait(rid, "whatsapp", 5, db, sleep=lambda s: None)["status"] == "done"
+    with __import__("pytest").raises(bus.BusError):   # one use only
+        bus.send_scheduled("whatsapp", sid, "x", db)
+
+
+def test_scheduled_refused_for_unlisted_chat_bot_session_and_non_owner(monkeypatch, tmp_path):
+    pytest = __import__("pytest")
+    db, posts = setup(monkeypatch, tmp_path)
+    _auto_cfg(monkeypatch, tmp_path, ["staff"])
+    with pytest.raises(bus.BusError):                 # "other" is on send, not on scheduled_auto_send
+        bus.schedule("miluim", "other", "היי", db)
+    monkeypatch.setenv("KAI_BOT", "miluim")
+    with pytest.raises(bus.BusError):                 # a model in a bot session cannot register
+        bus.schedule("miluim", "staff", "היי", db)
+    monkeypatch.delenv("KAI_BOT")
+    sid, _ = bus.schedule("miluim", "staff", "היי", db)
+    with pytest.raises(bus.BusError):                 # only the WhatsApp owner sends it
+        bus.send_scheduled("miluim", sid, "x", db)
+    _auto_cfg(monkeypatch, tmp_path, [])              # Omer removed the group meanwhile
+    with pytest.raises(bus.BusError):
+        bus.send_scheduled("whatsapp", sid, "x", db)
+    assert FakeWa.sent == []
+
+
+def test_scheduled_too_old_is_refused(monkeypatch, tmp_path):
+    db, posts = setup(monkeypatch, tmp_path)
+    _auto_cfg(monkeypatch, tmp_path, ["staff"])
+    sid, _ = bus.schedule("miluim", "staff", "היי", db)
+    c = bus.conn(db)
+    c.execute("UPDATE scheduled SET created_at=datetime('now','-2 hours') WHERE id=?", (sid,))
+    c.commit()
+    with __import__("pytest").raises(bus.BusError):
+        bus.send_scheduled("whatsapp", sid, "x", db)
