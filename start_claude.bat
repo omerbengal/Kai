@@ -17,6 +17,6 @@ powershell -NoProfile -Command "try { (Get-CimInstance Win32_Process -Filter \"P
 :: "& exit /b" on the launch line: cmd resumes a .bat by byte offset after claude exits, so an
 :: edit made mid-session re-ran the launch (02:00, 06/11). Keep it on the SAME line. The tail
 :: line + exit below only stop sessions started from the previous version of this file.
-"C:\Users\Omer\.local\bin\claude.exe" --model claude-opus-5-5 --effort medium --channels plugin:telegram@claude-plugins-official --dangerously-skip-permissions "/reload-plugins" & exit /b
+"C:\Users\Omer\.local\bin\claude.exe" --model claude-opus-5-6 --effort medium --channels plugin:telegram@claude-plugins-official --dangerously-skip-permissions "/reload-plugins" & exit /b
 ::--------------------------------------------------------------------
 exit /b
