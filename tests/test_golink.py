@@ -174,8 +174,8 @@ class TestRouting(Base):
     def test_guest_goes_to_pipeline(self):
         self.assertEqual(self.acts(msg(GUEST, "https://a.b"))[0]["do"], "guest")
 
-    def test_omer_chat_ignored_but_his_links_handled(self):
-        self.assertEqual(self.acts(msg(core.OMER_ID, "סתם הודעה")), [])
+    def test_omer_chat_and_links_both_handled(self):
+        self.assertEqual(self.acts(msg(core.OMER_ID, "סתם הודעה"))[0]["do"], "guest")   # 22/12/2026
         self.assertEqual(self.acts(msg(core.OMER_ID, "https://a.b"))[0]["do"], "guest")
 
     def test_guest_answering_omer_question_gets_polite_wait(self):
@@ -515,12 +515,15 @@ class TestOwnerQuestion1712(Base):
         r = msg(core.OMER_ID, "למה ככה?", reply_to_message={"message_id": 5, "from": {"id": 1, "is_bot": True}})
         self.assertEqual([x["do"] for x in self.acts(r)], ["guest"])
 
-    def test_plain_chat_with_the_guest_still_ignored(self):
-        for t in ("סתם הודעה", "אחי תשלח לי את זה אחר כך", "פיזיקאי ומוזיקאי נכנסים לבר", "@omer_e תבדוק",
-                  "חחח כן"):
-            self.assertEqual(self.acts(msg(core.OMER_ID, t)), [], t)
+    def test_plain_chat_now_reaches_the_session_2212(self):
+        """22/12/2026 (Omer msg 23799 button): EVERY message of Omer's in the group reaches the session, also
+        one not aimed at the bot ("בוקר טוב לשניכם ❤️" at 05:44 was dropped while the guest got answers)."""
+        for t in ("בוקר טוב לשניכם ❤️", "סתם הודעה", "אחי תשלח לי את זה אחר כך", "@omer_e תבדוק", "חחח כן"):
+            self.assertEqual([(x["do"], x.get("owner_q")) for x in self.acts(msg(core.OMER_ID, t))],
+                             [("guest", True)], t)
         r = msg(core.OMER_ID, "כן", reply_to_message={"message_id": 6, "from": {"id": GUEST, "is_bot": False}})
-        self.assertEqual(self.acts(r), [])
+        self.assertEqual([x["do"] for x in self.acts(r)], ["guest"])
+        self.assertEqual([x["do"] for x in self.acts(msg(core.OMER_ID, "נפגשים ב 1730?"))], ["guest"])
 
     def test_guest_routing_unchanged(self):
         self.assertEqual([x["do"] for x in self.acts(msg(GUEST, "סתם הודעה"))], ["guest"])

@@ -357,6 +357,8 @@ def route(msg: dict, cfg: dict, store: Store):
         m = CODE_RE.match((msg.get("text") or "").strip())
         if m and store.get("awaiting_code") == "1":
             return [{"do": "mfa_code", "code": m.group(1), "msg_id": mid, "chat": group_id}]
+        if re.fullmatch(r"\d{4,8}", (msg.get("text") or "").strip()):
+            return []   # a bare login code nobody asked for never goes to the model
         items, unsupported, rest = extract(msg)
         openq = store.open_questions(group_id)
         target = q if (q and q["status"] == "open") else (openq[0] if len(openq) == 1 and not reply_to else None)
@@ -364,9 +366,10 @@ def route(msg: dict, cfg: dict, store: Store):
             return omer_answer(target, msg.get("text") or "", mid)
         if items or unsupported:
             return [{"do": "guest", "msg": msg, "name": "עומר (המנהל)"}]
-        if addressed_to_bot(msg):
-            return [{"do": "guest", "msg": msg, "name": "עומר (המנהל)", "owner_q": True}]
-        return []   # Omer chatting in his own group (not aimed at the bot) is not a request
+        # every other message of Omer's reaches the session too (22/12/2026, Omer a message button: his
+        # "בוקר טוב לשניכם" was dropped as chat while the guest's "האא חבר" got an answer). Before, only a
+        # message aimed at the bot (addressed_to_bot, 17/12) passed.
+        return [{"do": "guest", "msg": msg, "name": "עומר (המנהל)", "owner_q": True}]
 
     return [{"do": "guest", "msg": msg, "name": display_name(frm)}]
 
