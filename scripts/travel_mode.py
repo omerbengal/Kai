@@ -2,7 +2,7 @@
 """
 travel_mode.py - turn travel mode ("מצב חו״ל") on/off and report its state.
 
-  python travel_mode.py on --dest תאילנד --tz Asia/Bangkok [--dest_en Thailand] [--end 25/09] [--weather Bangkok]
+  python travel_mode.py on --dest תאילנד --tz Asia/Bangkok [--dest_en Thailand] [--end 25/09] [--weather Bangkok] [--ski les_arcs]
   python travel_mode.py off
   python travel_mode.py status [--json]
   python travel_mode.py schedule            # next night shutdown/start + briefing, local and Israel time
@@ -136,6 +136,11 @@ def cmd_on(args):
     old = local_tz.load_config()
     if old.get("active") and old.get("tz") == cfg["tz"] and old.get("start"):
         cfg["start"] = old["start"]  # re-running "on" to set an end date keeps the trip start
+        if not args.weather and not args.ski:  # ... and its weather place / ski resort
+            cfg["weather_city"] = old.get("weather_city") or cfg["weather_city"]
+            args.ski = old.get("ski_resort")
+    if args.ski:
+        cfg["ski_resort"] = args.ski
     _write_config(cfg)
     _log("travel_mode_on", json.dumps(cfg, ensure_ascii=False))
     print(status_text())
@@ -199,6 +204,8 @@ def main(argv=None):
     on.add_argument("--dest_en", default=None)
     on.add_argument("--end", default=None, help="Last day abroad (inclusive): YYYY-MM-DD or DD/MM")
     on.add_argument("--weather", default=None, help="Weather city, e.g. Bangkok")
+    on.add_argument("--ski", default=None, choices=["les_arcs"],
+                    help="Briefing weather by height; keys = SKI_RESORTS in run_morning_briefing.py")
     sub.add_parser("off")
     st = sub.add_parser("status")
     st.add_argument("--json", action="store_true")

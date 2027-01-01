@@ -11,7 +11,7 @@ Sections (all skipped if empty):
   Step 0  dedup check on action_log (agent='morning_briefing', action='briefing_sent', date('now'))
   Step 1  Hebrew header (current Jerusalem date)
   Step 2  Hebcal holidays today/tomorrow (with erev awareness)
-  Step 3  Open-Meteo weather (Tel Aviv, 3-day)
+  Step 3  Open-Meteo weather (Tel Aviv; abroad weather_city, or rows by height for a ski_resort)
   Step 4  Google Calendar primary — today's events
   Step 5  DB reminders today + tomorrow
   Step 6  DB tasks today + overdue
@@ -83,9 +83,26 @@ WMO = {
     45: "ערפל", 48: "ערפל",
     51: "טפטוף", 53: "טפטוף", 55: "טפטוף",
     61: "גשם קל", 63: "גשם", 65: "גשם כבד",
-    71: "שלג", 73: "שלג", 75: "שלג",
+    56: "טפטוף קפוא", 57: "טפטוף קפוא", 66: "גשם קפוא", 67: "גשם קפוא",
+    71: "שלג קל", 73: "שלג", 75: "שלג כבד", 77: "גרגרי שלג",
     80: "גשמי", 81: "גשמי", 82: "סוערים",
-    95: "סערה", 96: "סערה", 99: "סערה",
+    85: "שלג קל", 86: "שלג כבד",
+    95: "סערה", 96: "סערה", 97: "סערה", 99: "סערה",
+}
+THUNDER_CODES = {95, 96, 97, 99}
+
+# Ski trips: config "ski_resort" (travel_mode.py on --ski KEY) -> one weather row per height, top first.
+# Les Arcs: pistes run from the Aiguille Rouge (3226 m) down to Villaroger (1200 m).
+SKI_RESORTS = {
+    "les_arcs": {
+        "name": "Les Arcs",
+        "main": 1,  # the point whose weather code describes the day
+        "points": [
+            {"label": "הפסגה, 3,226 מ׳", "lat": 45.55183, "lon": 6.84829, "elevation": 3226},
+            {"label": "Arc 1950, איפה שאתם ישנים", "lat": 45.57275, "lon": 6.82792, "elevation": 1950},
+            {"label": "תחתית המסלולים, 1,200 מ׳", "lat": 45.59073, "lon": 6.87501, "elevation": 1200},
+        ],
+    },
 }
 
 EREV_AWARE = {
@@ -152,8 +169,13 @@ def _timed(section: str):
 # --- Telegram bot token (single source of truth: typing_loop.py) -------------
 
 def _load_bot_token() -> str:
-    """Bot token from the environment (public version)."""
-    return os.environ["KAI_TELEGRAM_BOT_TOKEN"]
+    """Parse BOT_TOKEN = "..." from scripts/typing_loop.py — keep one source of truth."""
+    with open(TYPING_LOOP_PATH, "r", encoding="utf-8") as f:
+        src = f.read()
+    m = re.search(r'BOT_TOKEN\s*=\s*"([^"]+)"', src)
+    if not m:
+        raise RuntimeError("Could not find BOT_TOKEN in typing_loop.py")
+    return m.group(1)
 
 
 # --- Step 0: dedup -----------------------------------------------------------
@@ -284,8 +306,7 @@ def _weather_location():
             geo = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
                 {"name": city, "count": 1, "language": "en", "format": "json"})
             try:
-                with urllib.request.urlopen(geo, timeout=10) as r:
-                    res = json.loads(r.read())["results"][0]
+                res = _get_json(geo)["results"][0]
                 return res["latitude"], res["longitude"], cfg["tz"], f"{city}: "
             except Exception as e:
                 _log("weather", f"geocode {city} failed: {e}")
@@ -293,32 +314,110 @@ def _weather_location():
     return 32.0853, 34.7818, "Asia/Jerusalem", ""
 
 
+def _get_json(url: str, tries: int = 2):
+    """GET with one retry: Open-Meteo sometimes resets the connection."""
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(url, timeout=10) as r:
+                return json.loads(r.read())
+        except Exception:
+            if i == tries - 1:
+                raise
+            time.sleep(1)
+
+
+def _temp_range(mn: float, mx: float) -> str:
+    """'12°-18°'; with a negative value '-6° עד -1°' (LRM keeps the minus on the left, RLM ends the run)."""
+    lo, hi = int(round(mn)), int(round(mx))
+    if lo >= 0 and hi >= 0:
+        return f"{lo}°-{hi}°"
+    def one(v):
+        return f"\u200e{v}°\u200f"
+    return one(lo) if lo == hi else f"{one(lo)} עד {one(hi)}"
+
+
+def _rain_snow(precip: float, snow_cm: float) -> tuple:
+    """(rain mm, snow cm). precipitation_sum includes melted snow; Open-Meteo: 7 cm snow = 10 mm water."""
+    if not snow_cm:
+        return precip, 0
+    return round(max(0.0, precip - snow_cm / 0.7), 1), snow_cm
+
+
+def _snow_text(cm: float) -> str:
+    return f"{int(round(cm))} ס\"מ שלג" if cm >= 1 else "פחות מס\"מ שלג"
+
+
+def _precip_text(precip: float, snow_cm: float) -> str:
+    rain, snow = _rain_snow(precip or 0, snow_cm or 0)
+    bits = []
+    if snow >= 0.1:
+        bits.append(_snow_text(snow))
+    if rain > 0.5:
+        bits.append(f"{rain}מ\"מ גשם")
+    return " + ".join(bits)
+
+
+def _fetch_ski_weather(resort: dict, tz_name: str) -> str:
+    """Header line + one line per height. Raises on any problem (the caller falls back)."""
+    pts = resort["points"]
+    def col(key):
+        return ",".join(str(p[key]) for p in pts)
+    data = _get_json(
+        f"https://api.open-meteo.com/v1/forecast?latitude={col('lat')}&longitude={col('lon')}"
+        f"&elevation={col('elevation')}"
+        "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,weathercode,wind_gusts_10m_max"
+        f"&forecast_days=1&timezone={urllib.parse.quote(tz_name, safe='')}"
+    )
+    days = [{k: v[0] for k, v in d["daily"].items()} for d in data]
+    if len(days) != len(pts):
+        raise ValueError(f"expected {len(pts)} points, got {len(days)}")
+    main = days[resort["main"]]
+    desc = WMO.get(main["weathercode"], "")
+    if main["weathercode"] in THUNDER_CODES:
+        desc = "סופת רעמים" + (" ושלג" if (main["snowfall_sum"] or 0) >= 0.1 else "")
+    lines = [f"{resort['name']} היום" + (f": {desc}" if desc else "")]
+    for p, d in zip(pts, days):
+        bits = [_temp_range(d["temperature_2m_min"], d["temperature_2m_max"]),
+                _precip_text(d["precipitation_sum"], d["snowfall_sum"]) or "בלי שלג"]
+        if d.get("wind_gusts_10m_max") is not None:
+            bits.append(f"משבי רוח עד {int(round(d['wind_gusts_10m_max']))} קמ\"ש")
+        lines.append(f"• {p['label']}: {RLM}" + ", ".join(bits))
+    return "\n".join(lines)
+
+
 def _fetch_weather() -> str | None:
+    """Never raises: a weather problem only drops the weather section."""
+    try:
+        cfg = local_tz.load_config() if local_tz is not None else {}
+        resort = SKI_RESORTS.get(cfg.get("ski_resort") or "")
+        if resort and local_tz.is_active(cfg=cfg):
+            try:
+                return _fetch_ski_weather(resort, cfg["tz"])
+            except Exception as e:
+                _log("weather", f"ski {cfg['ski_resort']} failed, using weather_city: {e}")
+        return _fetch_city_weather()
+    except Exception as e:
+        _log("weather", f"error: {e}")
+        return None
+
+
+def _fetch_city_weather() -> str | None:
     loc = _weather_location()
     if loc is None:
         return None
     lat, lon, tz_name, prefix = loc
-    url = (
+    data = _get_json(
         f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
-        "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weathercode"
+        "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,weathercode"
         f"&forecast_days=3&timezone={urllib.parse.quote(tz_name, safe='')}"
     )
-    try:
-        with urllib.request.urlopen(url, timeout=10) as r:
-            data = json.loads(r.read())
-    except Exception as e:
-        _log("weather", f"error: {e}")
-        return None
     daily = data.get("daily") or {}
     if not daily.get("time"):
         return None
-    mn = daily["temperature_2m_min"][0]
-    mx = daily["temperature_2m_max"][0]
-    wc = daily["weathercode"][0]
-    precip = daily["precipitation_sum"][0] or 0
-    desc = WMO.get(wc, "")
-    rain = f", צפוי {precip}מ\"מ גשם" if precip > 0.5 else ""
-    return f"{prefix}{desc}, {int(round(mn))}°-{int(round(mx))}°{rain}"
+    desc = WMO.get(daily["weathercode"][0], "")
+    temps = _temp_range(daily["temperature_2m_min"][0], daily["temperature_2m_max"][0])
+    fall = _precip_text(daily["precipitation_sum"][0], (daily.get("snowfall_sum") or [0])[0])
+    return f"{prefix}{desc + ', ' if desc else ''}{temps}" + (f", צפוי {fall}" if fall else "")
 
 
 # --- Google APIs (Calendar + Gmail) ------------------------------------------
@@ -656,7 +755,7 @@ def _compose(parts: dict[str, Any]) -> str:
 
     if parts.get("weather"):
         L.append("🌤️ מזג אוויר")
-        L.append(parts["weather"])
+        L.extend(parts["weather"].split("\n"))
         L.append("")
 
     if parts.get("cal_lines"):
