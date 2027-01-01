@@ -12,8 +12,13 @@ import run_morning_briefing as rmb  # noqa: E402
 import travel_mode  # noqa: E402
 
 LRM, RLM = "\u200e", "\u200f"
-SKI = {"active": True, "destination_he": "צרפת", "tz": "Europe/Paris", "weather_city": "Arc 1950",
-       "ski_resort": "les_arcs", "end": None}
+SKI = {"active": True, "destination_he": "יעד", "tz": "Europe/Vienna", "weather_city": "Midtown",
+       "ski_resort": "peak", "end": None}
+
+RESORTS = {"peak": {"name": "Testberg", "main": 1, "points": [
+    {"label": "הפסגה, 3,000 מ׳", "lat": 47.0, "lon": 11.0, "elevation": 3000},
+    {"label": "Midtown", "lat": 47.1, "lon": 11.1, "elevation": 2000},
+    {"label": "תחתית המסלולים, 1,000 מ׳", "lat": 47.2, "lon": 11.2, "elevation": 1000}]}}
 
 
 def _plain(t):
@@ -21,7 +26,7 @@ def _plain(t):
 
 
 def _day(code=0, mn=10, mx=20, precip=0, snow=0, gust=30):
-    return {"daily": {"time": ["2027-01-02"], "weathercode": [code], "temperature_2m_min": [mn],
+    return {"daily": {"time": ["2026-02-01"], "weathercode": [code], "temperature_2m_min": [mn],
                       "temperature_2m_max": [mx], "precipitation_sum": [precip], "snowfall_sum": [snow],
                       "wind_gusts_10m_max": [gust]}}
 
@@ -38,6 +43,7 @@ def world(monkeypatch):
             if isinstance(out, Exception):
                 raise out
             return out
+        monkeypatch.setattr(rmb, "_load_ski_resorts", lambda: RESORTS)
         monkeypatch.setattr(rmb, "_get_json", get)
         monkeypatch.setattr(rmb, "_log", lambda *a: None)
     return setup
@@ -69,11 +75,11 @@ def test_ski_rows(world):
            _day(95, -5.7, 1.7, 0, 0, 57)]
     world(SKI, lambda u: pts)
     lines = [_plain(l) for l in rmb._fetch_weather().split("\n")]
-    assert lines[0] == "Les Arcs היום: סופת רעמים ושלג"
+    assert lines[0] == "Testberg היום: סופת רעמים ושלג"
     assert len(lines) == 4
-    assert "3,226" in lines[1] and "-16° עד -10°, 35 ס\"מ שלג, משבי רוח עד 117 קמ\"ש" in lines[1]
-    assert "Arc 1950" in lines[2] and "31 ס\"מ" in lines[2]
-    assert "1,200" in lines[3] and "-6° עד 2°, בלי שלג" in lines[3]
+    assert "3,000" in lines[1] and "-16° עד -10°, 35 ס\"מ שלג, משבי רוח עד 117 קמ\"ש" in lines[1]
+    assert "Midtown" in lines[2] and "31 ס\"מ" in lines[2]
+    assert "1,000" in lines[3] and "-6° עד 2°, בלי שלג" in lines[3]
 
 
 def test_every_ski_row_is_rtl(world):
@@ -84,7 +90,7 @@ def test_every_ski_row_is_rtl(world):
 
 def test_ski_failure_falls_back_to_city(world):
     world(SKI, lambda u: OSError("reset") if "elevation=" in u else _day(73, -3, -1, 10, 7))
-    assert _plain(rmb._fetch_weather()) == "Arc 1950: שלג, -3° עד -1°, צפוי 7 ס\"מ שלג"
+    assert _plain(rmb._fetch_weather()) == "Midtown: שלג, -3° עד -1°, צפוי 7 ס\"מ שלג"
 
 
 @pytest.mark.parametrize("answer", [OSError("down"), {}, _day(0, None, None), []])
@@ -99,20 +105,20 @@ def _on(monkeypatch, old, **kw):
     monkeypatch.setattr(travel_mode.local_tz, "load_config", lambda path=None: dict(old))
     monkeypatch.setattr(travel_mode, "_write_config", lambda cfg, path=None: saved.update(cfg))
     monkeypatch.setattr(travel_mode, "_log", lambda *a: None)
-    args = dict(dest="צרפת", dest_en="France", tz="Europe/Paris", end=None, weather=None, ski=None)
+    args = dict(dest="יעד", dest_en="Dest", tz="Europe/Vienna", end=None, weather=None, ski=None)
     args.update(kw)
     assert travel_mode.cmd_on(argparse.Namespace(**args)) == 0
     return saved
 
 
 def test_on_saves_ski_and_end_date_rerun_keeps_it(monkeypatch):
-    cfg = _on(monkeypatch, {}, weather="Arc 1950", ski="les_arcs")
-    assert cfg["ski_resort"] == "les_arcs" and cfg["weather_city"] == "Arc 1950"
-    again = _on(monkeypatch, cfg, end="2027-01-10")
-    assert again["ski_resort"] == "les_arcs" and again["weather_city"] == "Arc 1950"
-    assert "ski_resort" not in _on(monkeypatch, cfg, weather="Paris")
+    cfg = _on(monkeypatch, {}, weather="Midtown", ski="peak")
+    assert cfg["ski_resort"] == "peak" and cfg["weather_city"] == "Midtown"
+    again = _on(monkeypatch, cfg, end="2026-02-09")
+    assert again["ski_resort"] == "peak" and again["weather_city"] == "Midtown"
+    assert "ski_resort" not in _on(monkeypatch, cfg, weather="Elsewhere")
 
 
-def test_ski_choices_match_resorts():
-    for key in rmb.SKI_RESORTS:
-        assert f'"{key}"' in Path(travel_mode.__file__).read_text(encoding="utf-8")
+def test_unknown_resort_falls_back_to_city(world):
+    world(dict(SKI, ski_resort="nope"), lambda u: _day(0, 1, 5))
+    assert rmb._fetch_weather() == "Midtown: שמשי, 1°-5°"

@@ -2,7 +2,7 @@
 """
 travel_mode.py - turn travel mode ("מצב חו״ל") on/off and report its state.
 
-  python travel_mode.py on --dest תאילנד --tz Asia/Bangkok [--dest_en Thailand] [--end 25/09] [--weather Bangkok] [--ski les_arcs]
+  python travel_mode.py on --dest תאילנד --tz Asia/Bangkok [--dest_en Thailand] [--end 25/09] [--weather Bangkok] [--ski RESORT_KEY]
   python travel_mode.py off
   python travel_mode.py status [--json]
   python travel_mode.py schedule            # next night shutdown/start + briefing, local and Israel time
@@ -204,8 +204,8 @@ def main(argv=None):
     on.add_argument("--dest_en", default=None)
     on.add_argument("--end", default=None, help="Last day abroad (inclusive): YYYY-MM-DD or DD/MM")
     on.add_argument("--weather", default=None, help="Weather city, e.g. Bangkok")
-    on.add_argument("--ski", default=None, choices=["les_arcs"],
-                    help="Briefing weather by height; keys = SKI_RESORTS in run_morning_briefing.py")
+    on.add_argument("--ski", default=None,
+                    help="Briefing weather by height; a key in config/ski_resorts.json (unknown key = weather city)")
     sub.add_parser("off")
     st = sub.add_parser("status")
     st.add_argument("--json", action="store_true")

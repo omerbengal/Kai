@@ -91,19 +91,11 @@ WMO = {
 }
 THUNDER_CODES = {95, 96, 97, 99}
 
-# Ski trips: config "ski_resort" (travel_mode.py on --ski KEY) -> one weather row per height, top first.
-# Les Arcs: pistes run from the Aiguille Rouge (3226 m) down to Villaroger (1200 m).
-SKI_RESORTS = {
-    "les_arcs": {
-        "name": "Les Arcs",
-        "main": 1,  # the point whose weather code describes the day
-        "points": [
-            {"label": "הפסגה, 3,226 מ׳", "lat": 45.55183, "lon": 6.84829, "elevation": 3226},
-            {"label": "Arc 1950, איפה שאתם ישנים", "lat": 45.57275, "lon": 6.82792, "elevation": 1950},
-            {"label": "תחתית המסלולים, 1,200 מ׳", "lat": 45.59073, "lon": 6.87501, "elevation": 1200},
-        ],
-    },
-}
+# Ski trips: config/travel_mode.json "ski_resort" (travel_mode.py on --ski KEY) names an entry here:
+# {KEY: {"name", "main": index of the point whose weather code describes the day,
+#        "points": [{"label", "lat", "lon", "elevation"}, ...]}}, one briefing row per point, top first.
+SKI_RESORTS_PATH = f"{KAI_ROOT}/config/ski_resorts.json"
+
 
 EREV_AWARE = {
     "Yom Yerushalayim": "🏙️ הערב מתחיל יום ירושלים. שים לב: חסימות תנועה בירושלים מהצהריים, מצעד הדגלים בערב.",
@@ -169,13 +161,8 @@ def _timed(section: str):
 # --- Telegram bot token (single source of truth: typing_loop.py) -------------
 
 def _load_bot_token() -> str:
-    """Parse BOT_TOKEN = "..." from scripts/typing_loop.py — keep one source of truth."""
-    with open(TYPING_LOOP_PATH, "r", encoding="utf-8") as f:
-        src = f.read()
-    m = re.search(r'BOT_TOKEN\s*=\s*"([^"]+)"', src)
-    if not m:
-        raise RuntimeError("Could not find BOT_TOKEN in typing_loop.py")
-    return m.group(1)
+    """Bot token from the environment (public version)."""
+    return os.environ["KAI_TELEGRAM_BOT_TOKEN"]
 
 
 # --- Step 0: dedup -----------------------------------------------------------
@@ -357,6 +344,11 @@ def _precip_text(precip: float, snow_cm: float) -> str:
     return " + ".join(bits)
 
 
+def _load_ski_resorts() -> dict:
+    with open(SKI_RESORTS_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def _fetch_ski_weather(resort: dict, tz_name: str) -> str:
     """Header line + one line per height. Raises on any problem (the caller falls back)."""
     pts = resort["points"]
@@ -389,10 +381,9 @@ def _fetch_weather() -> str | None:
     """Never raises: a weather problem only drops the weather section."""
     try:
         cfg = local_tz.load_config() if local_tz is not None else {}
-        resort = SKI_RESORTS.get(cfg.get("ski_resort") or "")
-        if resort and local_tz.is_active(cfg=cfg):
+        if cfg.get("ski_resort") and local_tz.is_active(cfg=cfg):
             try:
-                return _fetch_ski_weather(resort, cfg["tz"])
+                return _fetch_ski_weather(_load_ski_resorts()[cfg["ski_resort"]], cfg["tz"])
             except Exception as e:
                 _log("weather", f"ski {cfg['ski_resort']} failed, using weather_city: {e}")
         return _fetch_city_weather()
