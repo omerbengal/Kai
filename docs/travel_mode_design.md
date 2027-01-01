@@ -41,7 +41,7 @@ Follow-up (msg 13858): while abroad every time Omer says is destination-local; "
 
 ### Briefing (item 4)
 - `run_morning_briefing.py`: `briefing_gate(now_local, already_sent)` - send only when local hour == 9; dedupe on local date via `action_log.created_at` shifted by the local offset. `--dry-run`, `--now ISO_UTC`, `--force` (force skips the gate and dedupe, as before).
-- Weather: Tel Aviv at home; abroad, `weather_city` geocoded via Open-Meteo geocoding API. Ski trip: `on --ski RESORT_KEY` stores `ski_resort`, and the briefing shows one row per height (defined in config/ski_resorts.json: temps, snow in cm, gusts); if that fetch fails it falls back to `weather_city`. Snow is never reported as rain: `precipitation_sum` includes melted snow, so rain = precip - snow_cm/0.7. Temperatures are adjusted to the given elevation, wind is not (it comes from the model grid cell).
+- Weather: Tel Aviv at home; abroad, `weather_city` geocoded via Open-Meteo geocoding API. Ski trip: `on --ski RESORT_KEY` stores `ski_resort`, and the briefing opens with a one-line riding summary and when the snow falls, then a short block per height (defined in config/ski_resorts.json: temperature and gusts for 09:00-17:00, snow in cm for the whole day); if that fetch fails it falls back to `weather_city`. Snow is never reported as rain: `precipitation_sum` includes melted snow, so rain = precip - snow_cm/0.7. Temperatures are adjusted to the given elevation, wind is not (it comes from the model grid cell).
 - All SQL `'+3 hours'` replaced by the live local offset; header shows a travel-mode line abroad.
 - Task `KaiMorningBriefing`: repetition PT30M for P1D.
 

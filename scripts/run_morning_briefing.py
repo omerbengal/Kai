@@ -93,7 +93,7 @@ THUNDER_CODES = {95, 96, 97, 99}
 
 # Ski trips: config/travel_mode.json "ski_resort" (travel_mode.py on --ski KEY) names an entry here:
 # {KEY: {"name", "main": index of the point whose weather code describes the day,
-#        "points": [{"label", "lat", "lon", "elevation"}, ...]}}, one briefing row per point, top first.
+#        "points": [{"label", "lat", "lon", "elevation"}, ...]}}, one briefing block per point, top first.
 SKI_RESORTS_PATH = f"{KAI_ROOT}/config/ski_resorts.json"
 
 
@@ -314,13 +314,15 @@ def _get_json(url: str, tries: int = 2):
 
 
 def _temp_range(mn: float, mx: float) -> str:
-    """'12°-18°'; with a negative value '-6° עד -1°' (LRM keeps the minus on the left, RLM ends the run)."""
+    """'12°-18°'; below zero in words ('בין 7 ל-3 מתחת לאפס'), a minus sign is easy to miss in RTL."""
     lo, hi = int(round(mn)), int(round(mx))
-    if lo >= 0 and hi >= 0:
-        return f"{lo}°-{hi}°"
-    def one(v):
-        return f"\u200e{v}°\u200f"
-    return one(lo) if lo == hi else f"{one(lo)} עד {one(hi)}"
+    if lo >= 0:
+        return f"{lo}°-{hi}°" if lo != hi else f"{lo}°"
+    if lo == hi:
+        return f"{-lo} מתחת לאפס"
+    if hi < 0:
+        return f"בין {-lo} ל-{-hi} מתחת לאפס"
+    return f"בין {-lo} מתחת לאפס ל-{hi}" + (" מעל" if hi else "")
 
 
 def _rain_snow(precip: float, snow_cm: float) -> tuple:
@@ -349,31 +351,89 @@ def _load_ski_resorts() -> dict:
         return json.load(f)
 
 
+RIDE_HOURS = (9, 17)  # temperatures, wind and sky are taken from the hours people are on the slopes
+DAY_PARTS = [("בלילה", 0, 6), ("בבוקר", 6, 12), ("אחר הצהריים", 12, 18), ("בערב", 18, 24)]
+
+
+def _wind_word(gust: float) -> str:
+    for limit, word in ((30, "רוח חלשה"), (50, "רוח מורגשת"), (75, "רוח חזקה"), (100, "רוח חזקה מאוד")):
+        if gust < limit:
+            return word
+    return "רוח סוערת"
+
+
+def _ski_point(hourly: dict) -> dict:
+    """One height's day. Hourly sums/gusts cover the PRECEDING hour, so hours a-b are indexes a+1..b."""
+    a, b = RIDE_HOURS
+    def total(key, start=0, end=24):
+        return sum(v or 0 for v in hourly[key][start + 1:end + 1])
+    temps = hourly["temperature_2m"][a:b + 1]
+    return {"lo": min(temps), "hi": max(temps), "codes": hourly["weathercode"][a:b + 1],
+            "gust": max(hourly["wind_gusts_10m"][a + 1:b + 1]),
+            "snow": total("snowfall"), "precip": total("precipitation"),
+            "parts": [(name, total("snowfall", x, y)) for name, x, y in DAY_PARTS]}
+
+
+def _snow_when(parts: list) -> str:
+    """When today's snow falls, in parts of the day."""
+    whole = sum(v for _, v in parts)
+    top = sorted(parts, key=lambda p: -p[1])
+    if top[0][1] >= 0.6 * whole:
+        return f"רוב השלג יורד {top[0][0]}"
+    if all(v >= 0.1 * whole for _, v in parts):
+        return "השלג יורד לאורך כל היום"
+    two = [name for name, _ in parts if name in (top[0][0], top[1][0])]
+    return f"השלג יורד בעיקר {two[0]} ו{two[1]}"
+
+
+def _ski_headline(main: dict, points: list) -> str:
+    """What the day is like for riding, from the data only (never lift or piste status)."""
+    snow, gust = main["snow"], max(p["gust"] for p in points)
+    bits = []
+    if snow >= 15:
+        bits.append("הרבה שלג חדש")
+    elif snow >= 5:
+        bits.append("שלג חדש")
+    elif snow >= 1:
+        bits.append("קצת שלג חדש")
+    else:
+        code = max(set(main["codes"]), key=main["codes"].count)
+        bits.append({0: "שמש", 1: "שמש", 2: "שמש ועננים", 3: "מעונן", 45: "ערפל", 48: "ערפל"}.get(code, WMO.get(code, ""))
+                    or "בלי שלג חדש")
+    if gust >= 50:
+        only_top = gust == points[0]["gust"] and _wind_word(main["gust"]) != _wind_word(gust)
+        bits.append(_wind_word(gust) + (" בפסגה" if only_top else ""))
+    if any(c in THUNDER_CODES for p in points for c in p["codes"]):
+        bits.append("ייתכנו רעמים")
+    return "היום: " + ", ".join(bits)
+
+
 def _fetch_ski_weather(resort: dict, tz_name: str) -> str:
-    """Header line + one line per height. Raises on any problem (the caller falls back)."""
+    """Opening sentence + one short block per height. Raises on any problem (the caller falls back)."""
     pts = resort["points"]
     def col(key):
         return ",".join(str(p[key]) for p in pts)
     data = _get_json(
         f"https://api.open-meteo.com/v1/forecast?latitude={col('lat')}&longitude={col('lon')}"
         f"&elevation={col('elevation')}"
-        "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,weathercode,wind_gusts_10m_max"
-        f"&forecast_days=1&timezone={urllib.parse.quote(tz_name, safe='')}"
+        "&hourly=temperature_2m,precipitation,snowfall,weathercode,wind_gusts_10m"
+        f"&forecast_days=2&timezone={urllib.parse.quote(tz_name, safe='')}"
     )
-    days = [{k: v[0] for k, v in d["daily"].items()} for d in data]
-    if len(days) != len(pts):
-        raise ValueError(f"expected {len(pts)} points, got {len(days)}")
+    if len(data) != len(pts):
+        raise ValueError(f"expected {len(pts)} points, got {len(data)}")
+    days = [_ski_point(d["hourly"]) for d in data]
     main = days[resort["main"]]
-    desc = WMO.get(main["weathercode"], "")
-    if main["weathercode"] in THUNDER_CODES:
-        desc = "סופת רעמים" + (" ושלג" if (main["snowfall_sum"] or 0) >= 0.1 else "")
-    lines = [f"{resort['name']} היום" + (f": {desc}" if desc else "")]
+    lines = [f"🏂 {_ski_headline(main, days)}"]
+    if main["snow"] >= 1:
+        lines.append(_snow_when(main["parts"]))
     for p, d in zip(pts, days):
-        bits = [_temp_range(d["temperature_2m_min"], d["temperature_2m_max"]),
-                _precip_text(d["precipitation_sum"], d["snowfall_sum"]) or "בלי שלג"]
-        if d.get("wind_gusts_10m_max") is not None:
-            bits.append(f"משבי רוח עד {int(round(d['wind_gusts_10m_max']))} קמ\"ש")
-        lines.append(f"• {p['label']}: {RLM}" + ", ".join(bits))
+        rain, snow = _rain_snow(d["precip"], d["snow"])
+        lines += ["", p["label"], f"🌡️ {_temp_range(d['lo'], d['hi'])}"]
+        if snow >= 0.1:
+            lines.append(f"❄️ {_snow_text(snow)} חדש")
+        if rain > 0.5:
+            lines.append("🌧️ גם גשם" if snow >= 0.1 else "🌧️ גשם")
+        lines.append(f"💨 {_wind_word(d['gust'])}, עד {int(round(d['gust']))} קמ\"ש")
     return "\n".join(lines)
 
 
