@@ -1052,6 +1052,24 @@ its button, `edit_message` it to the same text + `\n‏✅ קאי כבר רץ` (
 
 ---
 
+### Flat bills callbacks + the water SMS code (INLINE, no worker)
+
+`scripts/flat_bills.py` (task `KaiFlatBills`) posts a monthly bills report in General with a water question: that
+login needs a code only Omer receives by SMS. The script sends every message itself, so you send nothing except
+where a line below says so; just delete the auto-ACK. Always run it with `D:/Kai/.venv/Scripts/python.exe`.
+
+- **`callback_data` = `flat_water_yes`** → `flat_bills.py water-start`. It requests ONE SMS and asks Omer for the
+  code in General. `ALREADY_WAITING` = a code was already requested: say so in one line, never request another.
+- **`callback_data` = `flat_water_no`** → `flat_bills.py water-no`, then one line: `‏בסדר, המים לא ייבדקו החודש.`
+- **A message from Omer that is only a 4-8 digit number (also by voice)**, in General or private → before anything
+  else run `flat_bills.py water-status`. `waiting` = it is the water code: run `flat_bills.py water-code <digits>` at
+  once (the session closes after 6 minutes) and do not repeat the code in any message. Any other status = not the
+  water code; handle the message normally. `NO_SESSION` from `water-code` = too late: tell Omer in one line.
+- Never run `water-start` without his press, and never run it again by yourself after a failure: the script
+  offers the retry button. Stop / resume the monthly check: `flat_bills.py stop` / `start`; state: `status`.
+
+---
+
 
 
 
