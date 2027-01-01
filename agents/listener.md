@@ -1061,6 +1061,9 @@ where a line below says so; just delete the auto-ACK. Always run it with `D:/Kai
 - **`callback_data` = `flat_water_yes`** → `flat_bills.py water-start`. It requests ONE SMS and asks Omer for the
   code in General. `ALREADY_WAITING` = a code was already requested: say so in one line, never request another.
 - **`callback_data` = `flat_water_no`** → `flat_bills.py water-no`, then one line: `‏בסדר, המים לא ייבדקו החודש.`
+- **`callback_data` = `flat_mail_yes`** → worker: when the city site blocks the login, read amount + due date from the
+  voucher the city emails (label the source in the report), code + tests in `flat_bills*.py`. **`flat_mail_no`** →
+  one line: `‏בסדר, אם האתר חוסם אכתוב שהארנונה לא נבדקה.`
 - **A message from Omer that is only a 4-8 digit number (also by voice)**, in General or private → before anything
   else run `flat_bills.py water-status`. `waiting` = it is the water code: run `flat_bills.py water-code <digits>` at
   once (the session closes after 6 minutes) and do not repeat the code in any message. Any other status = not the
